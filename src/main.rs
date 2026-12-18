@@ -149,6 +149,7 @@ enum Message {
     Action(String),
     Tab(usize),
     Close(usize),
+    CloseTab(usize),
     Split(pane_grid::ResizeEvent),
     Drag,
     Minimize,
@@ -781,6 +782,16 @@ impl App {
                 self.panel = None;
                 if i < self.tabs.len() {
                     self.index = i
+                }
+            }
+            CloseTab(id) => {
+                if let Some(tab) = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.panes.iter().any(|(_, p)| *p == id))
+                {
+                    let ids: Vec<_> = tab.panes.iter().map(|(_, p)| *p).collect();
+                    return Task::batch(ids.into_iter().map(|p| self.close(p)));
                 }
             }
             Close(id) => return self.close(id),

@@ -135,9 +135,8 @@ impl App {
         let first = (self.index + 1).saturating_sub(count);
         for (i, t) in self.tabs.iter().enumerate().skip(first).take(count) {
             let active = i == self.index;
-            let close_width = if self.size.width > 490. { 32. } else { 0. };
-            let max_chars =
-                (((room - close_width) / count as f32 - 47.) / 8.5).clamp(3., 32.) as usize;
+            let tab_width = (room + 4.) / count as f32 - 4.;
+            let max_chars = ((tab_width - 75.) / 8.5).clamp(3., 32.) as usize;
             let shell = &self.shells[&t.focus];
             let mut title = shell
                 .title
@@ -155,23 +154,26 @@ impl App {
             if title.chars().count() > max_chars {
                 title = title.chars().take(max_chars - 1).chain(['…']).collect();
             }
-            let mut tab = row![
-                button(
-                    row![
-                        icon("terminal", if active { accent } else { MUTED }),
-                        text(title).size(14)
-                    ]
-                    .align_y(Center)
-                    .spacing(6)
+            let tab = row![
+                container(
+                    button(
+                        row![
+                            icon("terminal", if active { accent } else { MUTED }),
+                            text(title).size(14)
+                        ]
+                        .align_y(Center)
+                        .spacing(6)
+                    )
+                    .padding([7, 9])
+                    .style(tint(accent, active))
+                    .clip(true)
+                    .on_press(Tab(i))
                 )
-                .padding([7, 9])
-                .style(tint(accent, active))
-                .on_press(Tab(i))
+                .max_width(tab_width - 31.)
+                .clip(true),
+                tool("close", "Close tab", CloseTab(t.focus), MUTED, false)
             ]
             .align_y(Center);
-            if active && self.size.width > 490. {
-                tab = tab.push(tool("close", "Close pane", Close(t.focus), MUTED, false));
-            }
             tabs = tabs.push(tab);
         }
         let mut header = row![
