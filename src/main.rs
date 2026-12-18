@@ -1,6 +1,7 @@
 mod config;
 mod core;
 mod grid;
+mod integration;
 mod ui;
 
 use alacritty_terminal::{
@@ -30,6 +31,20 @@ fn wake() {
 }
 
 fn main() -> iced::Result {
+    if std::env::args().nth(1).as_deref() == Some("--integration") {
+        match std::env::args()
+            .nth(2)
+            .as_deref()
+            .and_then(integration::script)
+        {
+            Some(script) => print!("{script}"),
+            None => {
+                eprintln!("Usage: glass --integration bash|zsh|fish|nu");
+                std::process::exit(2)
+            }
+        }
+        return Ok(());
+    }
     let cfg = Config::load().unwrap_or_default();
     iced::application(App::boot, App::update, App::view)
         .title(|a: &App| format!("{} — Glass", a.active().title))
@@ -115,6 +130,7 @@ struct App {
     transition: Instant,
     progress: f32,
     focused: bool,
+    last_alert: Option<Instant>,
 }
 fn chord(key: &Key, m: keyboard::Modifiers) -> String {
     let mut s = String::new();
@@ -158,6 +174,7 @@ impl App {
             transition: Instant::now(),
             progress: 0.,
             focused: true,
+            last_alert: None,
         };
         app.spawn(None, None);
         if app.tabs.is_empty() {
@@ -239,6 +256,9 @@ impl App {
         }
     }
     fn close(&mut self, id: usize) -> Task<Message> {
+        if !self.shells.contains_key(&id) {
+            return Task::none();
+        }
         if self.shells.len() == 1 {
             return iced::exit();
         }
@@ -261,6 +281,16 @@ impl App {
         }
         Task::none()
     }
+    fn apply_config(&mut self, cfg: Config) {
+        if self.cfg.scrollback != cfg.scrollback || self.cfg.osc52 != cfg.osc52 {
+            for shell in self.shells.values() {
+                shell.session.configure(cfg.scrollback.lines, cfg.osc52);
+            }
+        }
+        self.cfg = cfg;
+        self.error = None;
+    }
+
     fn pump(&mut self) -> Task<Message> {
         if self
             .watch
@@ -268,17 +298,27 @@ impl App {
             .is_some_and(|(_, rx)| rx.try_iter().count() > 0)
         {
             match Config::load() {
-                Ok(cfg) => {
-                    self.cfg = cfg;
-                    self.error = None
-                }
+                Ok(cfg) => self.apply_config(cfg),
                 Err(e) => self.error = Some(e),
             }
         }
         let mut tasks = vec![];
+        let active = self.id();
         for (&id, s) in &mut self.shells {
             if !s.session.dirty() {
                 continue;
+            }
+            if s.session.command_finished()
+                && (!self.focused || active != id)
+                && self.last_alert.is_none_or(|t| t.elapsed().as_secs() >= 1)
+            {
+                self.last_alert = Some(Instant::now());
+                let name = s.name.clone();
+                std::thread::spawn(move || {
+                    let _ = std::process::Command::new("notify-send")
+                        .args(["--app-name=Glass", "--", "Command finished", &name])
+                        .status();
+                });
             }
             for event in s.session.drain() {
                 match event {
@@ -289,6 +329,18 @@ impl App {
                         tasks.push(clipboard::write(t))
                     }
                     TerminalEvent::Bell => {
+                        if self
+                            .last_alert
+                            .is_some_and(|t| t.elapsed().as_millis() < 400)
+                        {
+                            continue;
+                        }
+                        self.last_alert = Some(Instant::now());
+                        std::thread::spawn(|| {
+                            let _ = std::process::Command::new("canberra-gtk-play")
+                                .args(["--id", "bell-terminal"])
+                                .status();
+                        });
                         s.title = format!("• {}", s.name);
                         tasks.push(window_task(|id| {
                             window::request_user_attention(
@@ -298,7 +350,9 @@ impl App {
                         }));
                     }
                     TerminalEvent::ColorRequest(i, f) => {
-                        let pal = self.cfg.palette();
+                        let pal = self
+                            .cfg
+                            .palette_for(s.theme.as_deref().unwrap_or(&self.cfg.theme.name));
                         let [r, g, b, _] = match i {
                             0..16 => pal.ansi[i],
                             257 => pal.background,
@@ -343,10 +397,21 @@ impl App {
             "split_right" => self.spawn(Some(Axis::Vertical), None),
             "split_down" => self.spawn(Some(Axis::Horizontal), None),
             "close_tab" => return self.close(self.id()),
+            "next_pane" => {
+                let tab = &mut self.tabs[self.index];
+                let mut ids: Vec<_> = tab.panes.iter().map(|(_, id)| *id).collect();
+                ids.sort_unstable();
+                tab.focus = ids
+                    .iter()
+                    .copied()
+                    .find(|id| *id > tab.focus)
+                    .unwrap_or(ids[0]);
+            }
             "next_tab" => self.index = (self.index + 1) % self.tabs.len(),
             "previous_tab" => self.index = (self.index + self.tabs.len() - 1) % self.tabs.len(),
             "settings" => return self.handle(Message::Panel(Some(Panel::Settings))),
             "command_palette" => return self.handle(Message::Panel(Some(Panel::Palette))),
+            "previous_prompt" => self.active().session.previous_prompt(),
             "search" => return self.handle(Message::Panel(Some(Panel::Search))),
             "copy" => {
                 if let Some(t) = self
@@ -524,10 +589,7 @@ impl App {
             Profile(i) => self.spawn(None, Some(i)),
             Bind(name) => self.bind = Some(name),
             Change(cfg) => match cfg.save() {
-                Ok(()) => {
-                    self.cfg = *cfg;
-                    self.error = None
-                }
+                Ok(()) => self.apply_config(*cfg),
                 Err(e) => self.error = Some(e),
             },
             ThemeFile(import) => {

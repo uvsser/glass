@@ -70,6 +70,8 @@ pub struct Session {
     dirty: Arc<AtomicBool>,
     ended: Arc<AtomicBool>,
     size: PtySize,
+    prompts: Arc<Mutex<std::collections::VecDeque<usize>>>,
+    finished: Arc<AtomicBool>,
 }
 
 impl Session {
@@ -105,19 +107,15 @@ impl Session {
             input: input.clone(),
             events,
         };
-        let config = Config {
-            scrolling_history: lines,
-            osc52: if osc52 {
-                Osc52::OnlyCopy
-            } else {
-                Osc52::Disabled
-            },
-            ..Config::default()
-        };
+        let config = Self::options(lines, osc52);
         let term = Arc::new(Mutex::new(Term::new(config, &Size(size), listener)));
         let dirty = Arc::new(AtomicBool::new(false));
         let ended = Arc::new(AtomicBool::new(false));
+        let prompts = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+        let finished = Arc::new(AtomicBool::new(false));
         let session = Self {
+            prompts: prompts.clone(),
+            finished: finished.clone(),
             term: term.clone(),
             master: pair.master,
             child: Some(child),
@@ -154,6 +152,7 @@ impl Session {
             }
         });
         thread::spawn(move || {
+            let mut scanner = crate::integration::PromptScanner::default();
             let mut parser: Processor = Processor::new();
             loop {
                 // Flush an abandoned synchronized update even if the PTY goes idle.
@@ -164,7 +163,30 @@ impl Session {
                     None => chunks.recv().map_err(|_| RecvTimeoutError::Disconnected),
                 };
                 match block {
-                    Ok(bytes) => parser.advance(&mut *term.lock().unwrap(), &bytes),
+                    Ok(bytes) => {
+                        let mut remaining = bytes.as_slice();
+                        let mut t = term.lock().unwrap();
+                        while let Some(end) = scanner.next(remaining) {
+                            parser.advance(&mut *t, &remaining[..end]);
+                            remaining = &remaining[end..];
+                            let grid = t.grid();
+                            let row = grid.history_size() + grid.cursor.point.line.0 as usize;
+                            let mut marks = prompts.lock().unwrap();
+                            if !marks.is_empty() {
+                                finished.store(true, Ordering::Release);
+                            }
+                            if marks.back().is_some_and(|last| *last >= row) {
+                                marks.clear();
+                            }
+                            if marks.len() >= 4096 {
+                                marks.pop_front();
+                            }
+                            marks.push_back(row);
+                        }
+                        if !remaining.is_empty() {
+                            parser.advance(&mut *t, remaining);
+                        }
+                    }
                     Err(RecvTimeoutError::Timeout) => parser.stop_sync(&mut *term.lock().unwrap()),
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
@@ -174,6 +196,40 @@ impl Session {
             invalidate(&dirty);
         });
         Ok(session)
+    }
+
+    fn options(lines: usize, osc52: bool) -> Config {
+        Config {
+            scrolling_history: lines,
+            osc52: if osc52 {
+                Osc52::OnlyCopy
+            } else {
+                Osc52::Disabled
+            },
+            ..Config::default()
+        }
+    }
+
+    pub fn configure(&self, lines: usize, osc52: bool) {
+        self.term
+            .lock()
+            .unwrap()
+            .set_options(Self::options(lines, osc52));
+        invalidate(&self.dirty);
+    }
+
+    pub fn command_finished(&self) -> bool {
+        self.finished.swap(false, Ordering::AcqRel)
+    }
+
+    pub fn previous_prompt(&self) {
+        let mut term = self.term.lock().unwrap();
+        let grid = term.grid();
+        let top = grid.history_size() - grid.display_offset();
+        let marks = self.prompts.lock().unwrap();
+        if let Some(&row) = marks.iter().rev().find(|&&row| row < top) {
+            term.scroll_display(alacritty_terminal::grid::Scroll::Delta((top - row) as i32));
+        }
     }
 
     pub fn dirty(&self) -> bool {

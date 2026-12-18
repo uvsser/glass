@@ -100,6 +100,7 @@ fn shortcuts() -> BTreeMap<String, String> {
         ("new_tab", "ctrl+shift+t"),
         ("close_tab", "ctrl+shift+w"),
         ("next_tab", "ctrl+tab"),
+        ("next_pane", "ctrl+shift+o"),
         ("previous_tab", "ctrl+shift+tab"),
         ("split_right", "ctrl+shift+d"),
         ("split_down", "ctrl+shift+e"),
@@ -108,6 +109,7 @@ fn shortcuts() -> BTreeMap<String, String> {
         ("quake", "f12"),
         ("copy", "ctrl+shift+c"),
         ("paste", "ctrl+shift+v"),
+        ("previous_prompt", "ctrl+shift+arrowup"),
         ("search", "ctrl+shift+f"),
     ]
     .map(|(k, v)| (k.into(), v.into()))
@@ -274,16 +276,6 @@ fn theme_files() -> impl Iterator<Item = (String, PathBuf)> {
         })
 }
 
-pub fn themes() -> Vec<String> {
-    let mut names: Vec<_> = builtins()
-        .into_keys()
-        .chain(theme_files().map(|(k, _)| k))
-        .collect();
-    names.sort();
-    names.dedup();
-    names
-}
-
 fn create(path: &Path, text: &str) -> Result<(), String> {
     fs::OpenOptions::new()
         .create_new(true)
@@ -295,6 +287,10 @@ fn create(path: &Path, text: &str) -> Result<(), String> {
 }
 
 impl Config {
+    pub fn themes(&self) -> impl Iterator<Item = &String> {
+        self.palettes.keys()
+    }
+
     pub fn path() -> PathBuf {
         directory().join("config.toml")
     }

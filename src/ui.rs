@@ -216,7 +216,7 @@ impl App {
                         .id("query")
                         .on_input(Query)
                         .on_submit(Submit),
-                    scrollable(list).height(235)
+                    scrollable(list.padding(iced::Padding::default().right(15))).height(235)
                 ]
                 .spacing(10);
                 layers = layers.push(
@@ -264,21 +264,49 @@ impl App {
             nav = nav.push(chip(*label, Page(i), i == self.page, a).width(114))
         }
         let mut fields = column![].spacing(13);
-        macro_rules! range{($name:expr,$section:ident.$key:ident,$range:expr,$step:expr)=>{
- fields=fields.push(column![row![text($name).size(14),space().width(Fill),text(format!("{:.2}",c.$section.$key)).size(13).color(a)],slider($range,c.$section.$key,move|v|edit(c,|cfg|cfg.$section.$key=v)).step($step as f32)].spacing(5));
- }}
-        macro_rules! toggle{($label:expr,$($field:ident).+)=>{
- fields=fields.push(checkbox(c.$($field).+).label($label).size(16).text_size(14).on_toggle(move|v|edit(c,|cfg|cfg.$($field).+ = v)));
- }}
+        macro_rules! range {
+            ($name:expr, $section:ident.$key:ident, $range:expr, $step:expr) => {{
+                let value = c.$section.$key;
+                let label = row![
+                    text($name).size(14),
+                    space().width(Fill),
+                    text(format!("{value:.2}")).size(13).color(a)
+                ];
+                let control = slider($range, value, move |v| {
+                    edit(c, |cfg| cfg.$section.$key = (v * 100.0_f32).round() / 100.)
+                })
+                .step($step as f32);
+                fields = fields.push(column![label, control].spacing(5));
+            }};
+        }
+        macro_rules! toggle {
+            ($label:expr, $($field:ident).+) => {{
+                let control = checkbox(c.$($field).+)
+                    .label($label)
+                    .size(16)
+                    .text_size(14)
+                    .on_toggle(move |v| edit(c, |cfg| cfg.$($field).+ = v));
+                fields = fields.push(control);
+            }};
+        }
         match self.page {
             0 => {
                 range!("Opacity", window.opacity, 0.05..=1., 0.01);
-                range!("Blur · restart required", window.blur, 0.0..=60., 1.);
+                fields = fields.push(
+                    checkbox(c.window.blur > 0.)
+                        .label("Compositor blur · restart required")
+                        .size(16)
+                        .text_size(14)
+                        .on_toggle(move |v| {
+                            edit(c, |cfg| cfg.window.blur = if v { 28. } else { 0. })
+                        }),
+                );
                 range!("Corner radius", window.radius, 0.0..=28., 1.);
                 range!("Padding", window.padding, 6.0..=40., 1.);
                 range!("Font size", font.size, 11.0..=18., 0.5);
                 toggle!("Ligatures", font.ligatures);
                 toggle!("Copy on select", copy_on_select);
+                toggle!("Allow OSC 52 clipboard writes", osc52);
                 let mut styles = row![].spacing(3);
                 for name in ["block", "bar", "underline"] {
                     styles = styles.push(chip(
@@ -315,7 +343,7 @@ impl App {
                 }
             }
             3 => {
-                for name in config::themes() {
+                for name in c.themes().cloned() {
                     let p = c.palette_for(&name);
                     fields = fields.push(
                         button(
