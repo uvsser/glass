@@ -65,12 +65,12 @@ fn main() -> iced::Result {
             },
             ..Default::default()
         })
-        .theme(|app: &App| {
+        .theme(|_: &App| {
             iced::Theme::custom(
                 "Glass",
                 iced::theme::Palette {
-                    primary: app.cfg.palette().accent,
-                    background: iced::color!(0x1b1f2c),
+                    primary: ui::BLUE,
+                    background: ui::BASE,
                     ..iced::theme::Palette::DARK
                 },
             )
@@ -156,6 +156,12 @@ enum Message {
     Quit,
     Grip(window::Direction),
     WindowSize(Size),
+    ResizeSettings(bool),
+    ResizeTo(iced::Point),
+    FitSettings,
+    Preview(fn(&mut Config, f32), f32),
+    SavePreview,
+    CommitPreview,
     Dropped(std::path::PathBuf),
     Fullscreen(bool),
     Panel(Option<Panel>),
@@ -174,6 +180,9 @@ enum Message {
 }
 struct App {
     size: Size,
+    panel_ratio: Option<Size>,
+    resizing: bool,
+    pending: Option<Instant>,
     fullscreen: bool,
     custom_frame: bool,
     lens: bool,
@@ -222,6 +231,9 @@ impl App {
         let cfg = loaded.unwrap_or_default();
         let mut app = Self {
             size: Size::new(960., 620.),
+            panel_ratio: None,
+            resizing: false,
+            pending: None,
             fullscreen: false,
             lens: false,
             custom_frame: cfg.window.decorations == "custom",
@@ -274,10 +286,47 @@ impl App {
                 _ => None,
             }),
         ];
+        if self.resizing {
+            subs.push(iced::event::listen_with(|e, _, _| match e {
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                    Some(Message::ResizeTo(position))
+                }
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )) => Some(Message::ResizeSettings(false)),
+                _ => None,
+            }));
+        }
+        if self.pending.is_some() {
+            subs.push(
+                iced::time::every(std::time::Duration::from_millis(100))
+                    .map(|_| Message::SavePreview),
+            );
+        }
         if self.progress < 1. {
             subs.push(window::frames().map(|_| Message::Frame))
         }
         Subscription::batch(subs)
+    }
+    fn terminal_focused(&self) -> bool {
+        self.focused && matches!(self.panel, None | Some(Panel::Menu))
+    }
+    fn settings_size(&self) -> Size {
+        let available = Size::new(
+            (self.size.width - 24.).max(1.),
+            (self.size.height - 24.).max(1.),
+        );
+        let desired = match self.panel_ratio {
+            Some(f) => Size::new(self.size.width * f.width, self.size.height * f.height),
+            None => Size::new(
+                (self.size.width * 0.80).max(650.),
+                (self.size.height * 0.82).max(470.),
+            ),
+        };
+        Size::new(
+            desired.width.max(376.).min(available.width),
+            desired.height.max(256.).min(available.height),
+        )
     }
     fn id(&self) -> usize {
         self.tabs[self.index].focus
@@ -353,7 +402,15 @@ impl App {
         }
         Task::none()
     }
+    // Sliders update the visible controls immediately. Coalesce writes so that
+    // parsing the config and scanning themes are off the pointer motion path.
+    fn commit_preview(&mut self) {
+        if self.pending.take().is_some() {
+            self.error = self.cfg.save().err();
+        }
+    }
     fn apply_config(&mut self, cfg: Config) {
+        self.pending = None;
         if self.cfg.scrollback != cfg.scrollback || self.cfg.osc52 != cfg.osc52 {
             for shell in self.shells.values() {
                 shell.session.configure(cfg.scrollback.lines, cfg.osc52);
@@ -368,6 +425,7 @@ impl App {
             .watch
             .as_ref()
             .is_some_and(|(_, rx)| rx.try_iter().count() > 0)
+            && self.pending.is_none()
         {
             match Config::load() {
                 Ok(cfg) => self.apply_config(cfg),
@@ -554,9 +612,9 @@ impl App {
     }
     fn update(&mut self, msg: Message) -> Task<Message> {
         let before = self.id();
-        let was = self.focused && self.panel.is_none();
+        let was = self.terminal_focused();
         let task = self.handle(msg);
-        let now = self.focused && self.panel.is_none();
+        let now = self.terminal_focused();
         if before != self.id() || was != now {
             if was && let Some(s) = self.shells.get(&before) {
                 s.session.focus(false)
@@ -571,7 +629,41 @@ impl App {
         use Message::*;
         match msg {
             Wake => return self.pump(),
-            Active(on) => self.focused = on,
+            Active(on) => {
+                self.focused = on;
+                if !on {
+                    self.resizing = false;
+                }
+            }
+            ResizeSettings(on) => self.resizing = on,
+            ResizeTo(pos) if self.resizing => {
+                let w = (2. * pos.x - self.size.width + 22.)
+                    .clamp(376., (self.size.width - 24.).max(376.));
+                let h = (2. * pos.y - self.size.height + 22.)
+                    .clamp(256., (self.size.height - 24.).max(256.));
+                self.panel_ratio = Some(Size::new(w / self.size.width, h / self.size.height));
+            }
+            ResizeTo(_) => {}
+            FitSettings => {
+                self.panel_ratio = if self.panel_ratio.is_some() {
+                    None
+                } else {
+                    Some(Size::new(1., 1.))
+                }
+            }
+            Preview(set, value) => {
+                set(&mut self.cfg, value);
+                self.pending = Some(Instant::now());
+            }
+            CommitPreview => self.commit_preview(),
+            SavePreview => {
+                if self
+                    .pending
+                    .is_some_and(|last| last.elapsed().as_millis() >= 180)
+                {
+                    self.commit_preview();
+                }
+            }
             Frame => {
                 self.progress = if self.cfg.motion.reduce {
                     1.
@@ -626,6 +718,18 @@ impl App {
                     cfg.keybindings.insert(name.clone(), shortcut);
                     self.bind = None;
                     return self.handle(Change(Box::new(cfg)));
+                }
+                if self.panel == Some(crate::Panel::Menu) {
+                    if matches!(
+                        k,
+                        N(Named::Control | Named::Shift | Named::Alt | Named::Super)
+                    ) {
+                        return Task::none();
+                    }
+                    self.panel = None;
+                    if self.cfg.keybindings.get("menu") == Some(&shortcut) {
+                        return Task::none();
+                    }
                 }
                 if self.panel.is_some() {
                     if let Some((name, _)) =
@@ -701,6 +805,8 @@ impl App {
             Maximize => return window_task(window::toggle_maximize),
             Quit => return iced::exit(),
             Panel(p) => {
+                self.resizing = false;
+                self.commit_preview();
                 self.panel = p;
                 self.query.clear();
                 self.bind = None;
@@ -711,6 +817,7 @@ impl App {
                 }
             }
             Page(i) => {
+                self.commit_preview();
                 self.page = i;
                 self.bind = None;
                 self.query.clear();

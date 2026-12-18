@@ -1,9 +1,15 @@
+mod settings;
 use super::*;
 use controls::{LOGO, icon, tool};
 use iced::{color, mouse::Interaction, window::Direction as Edge};
-const MUTED: Color = color!(0xb5bfd3);
-const PANEL: Color = color!(0x1b1f2c);
-const CARD: Color = color!(0x252a38);
+pub const BASE: Color = color!(0x181a1f);
+pub const BLUE: Color = color!(0x76b6ff);
+const RAIL: Color = color!(0x20242d);
+const TEXT: Color = color!(0xf1f3f8);
+const MUTED: Color = color!(0xafb8c8);
+const LINE: Color = color!(0x353943);
+const PANEL: Color = color!(0x24272e);
+const CARD: Color = color!(0x24272e);
 
 use Message::*;
 use iced::{
@@ -203,7 +209,13 @@ impl App {
         if self.custom_frame {
             header = header
                 .push(space().width(7))
-                .push(tool("min", "Minimize", Minimize, color!(0xffd081), true))
+                .push(tool(
+                    "min",
+                    "Minimize",
+                    Minimize,
+                    Color::from_rgb8(235, 235, 235),
+                    true,
+                ))
                 .push(tool(
                     if self.fullscreen { "restore" } else { "full" },
                     if self.fullscreen {
@@ -212,10 +224,16 @@ impl App {
                         "Full screen"
                     },
                     Action("fullscreen".into()),
-                    color!(0x81edd1),
+                    Color::from_rgb8(235, 235, 235),
                     true,
                 ))
-                .push(tool("close", "Close window", Quit, color!(0xff97aa), true));
+                .push(tool(
+                    "close",
+                    "Close window",
+                    Quit,
+                    Color::from_rgb8(235, 235, 235),
+                    true,
+                ));
         }
         let panes = PaneGrid::new(&tab.panes, |_, id, _| {
             let s = &self.shells[id];
@@ -224,7 +242,7 @@ impl App {
                 *id,
                 &s.session,
                 cfg,
-                selected && self.focused && self.panel.is_none(),
+                selected && self.terminal_focused(),
                 s.theme.as_deref(),
                 self.lens && self.panel.is_none(),
             );
@@ -292,18 +310,20 @@ impl App {
                     | super::Panel::Menu
             )
         ) {
+            let dropdown = self.panel == Some(super::Panel::Menu);
+            let shade = if dropdown { 0. } else { 0.26 };
             layers = layers.push(opaque(
                 mouse_area(
                     container(space())
                         .width(Fill)
                         .height(Fill)
-                        .style(|_| container::background(Color::BLACK.scale_alpha(0.32))),
+                        .style(move |_| container::background(Color::BLACK.scale_alpha(shade))),
                 )
                 .on_press(Panel(None)),
             ));
             let sheet = |_: &iced::Theme| surface(PANEL, 18.);
             let lift = offset * 15.;
-            if self.panel == Some(super::Panel::Menu) {
+            if dropdown {
                 let menu = container(scrollable(
                     self.menu()
                         .padding(iced::Padding::default().left(10.).right(15.)),
@@ -317,9 +337,10 @@ impl App {
                         .align_right(Fill)
                         .padding(iced::Padding::default().top(53. - lift).right(13.)),
                 );
+            } else if self.panel == Some(super::Panel::Settings) {
+                layers = layers.push(container(opaque(self.settings())).center(Fill));
             } else if self.panel != Some(super::Panel::Palette) {
                 let (content, w, h): (Element<'_, Message>, f32, f32) = match self.panel {
-                    Some(super::Panel::Settings) => (self.settings(), 720., 504.),
                     Some(super::Panel::Tabs) => (self.overview(), 780., 510.),
                     _ => (self.about(), 350., 286.),
                 };
@@ -391,7 +412,7 @@ impl App {
             .into()
     }
     fn menu(&self) -> Column<'_, Message> {
-        let a = self.cfg.palette().accent;
+        let a = BLUE;
         let mut list = column![
             row![
                 button(
@@ -586,306 +607,6 @@ impl App {
         ]
         .align_x(Center)
         .spacing(7)
-        .into()
-    }
-    fn settings(&self) -> Element<'_, Message> {
-        let c = &self.cfg;
-        let a = c.palette().accent;
-        let compact = self.size.width < 600.;
-        let pages = [
-            ("window", "Appearance"),
-            ("type", "Text & cursor"),
-            ("theme", "Themes"),
-            ("motion", "Motion"),
-            ("terminal", "Shells"),
-            ("keys", "Shortcuts"),
-            ("settings", "Behavior"),
-        ];
-        let mut nav = column![].spacing(4);
-        for (i, (symbol, title)) in pages.iter().enumerate() {
-            let mut item = row![icon(symbol, if self.page == i { a } else { MUTED })]
-                .spacing(10)
-                .align_y(Center);
-            if !compact {
-                item = item.push(text(*title).size(14))
-            }
-            let b = button(item)
-                .style(tint(a, self.page == i))
-                .on_press(Page(i))
-                .width(if compact { 40 } else { 152 })
-                .padding([10, 11]);
-            nav = if compact {
-                nav.push(
-                    tooltip(b, text(*title).size(12), tooltip::Position::Right)
-                        .style(container::dark),
-                )
-            } else {
-                nav.push(b)
-            };
-        }
-        let mut fields = column![].spacing(15);
-        macro_rules! range {
-            ($name:expr, $section:ident.$key:ident, $range:expr, $step:expr) => {{
-                let value = c.$section.$key;
-                let label = row![
-                    text($name).size(14),
-                    space().width(Fill),
-                    text(format!("{value:.2}")).size(13).color(a)
-                ];
-                let control = slider($range, value, move |v| {
-                    edit(c, |cfg| cfg.$section.$key = (v * 100.0_f32).round() / 100.)
-                })
-                .step($step as f32);
-                fields = fields.push(column![label, control].spacing(5));
-            }};
-        }
-        macro_rules! toggle {
-            ($label:expr, $($field:ident).+) => {{
-                let control = checkbox(c.$($field).+)
-                    .label($label)
-                    .size(16)
-                    .text_size(14)
-                    .on_toggle(move |v| edit(c, |cfg| cfg.$($field).+ = v));
-                fields = fields.push(control);
-            }};
-        }
-        match self.page {
-            0 => {
-                range!("Opacity", window.opacity, 0.05..=1., 0.01);
-                fields = fields.push(
-                    checkbox(c.window.blur > 0.)
-                        .label("Compositor blur · restart required")
-                        .size(16)
-                        .text_size(14)
-                        .on_toggle(move |v| {
-                            edit(c, |cfg| cfg.window.blur = if v { 28. } else { 0. })
-                        }),
-                );
-                range!("Corner radius", window.radius, 0.0..=28., 1.);
-                range!("Padding", window.padding, 6.0..=40., 1.);
-                fields = fields.push(
-                    checkbox(c.window.decorations == "native")
-                        .label("Native window frame · restart required")
-                        .size(16)
-                        .text_size(14)
-                        .on_toggle(move |on| {
-                            edit(c, |cfg| {
-                                cfg.window.decorations = if on { "native" } else { "custom" }.into()
-                            })
-                        }),
-                );
-            }
-            1 => {
-                fields = fields.push(
-                    text("Choose an installed font or drop a monospace font here.")
-                        .size(13)
-                        .color(MUTED),
-                );
-                let names = fonts::names();
-                let selected = names
-                    .iter()
-                    .copied()
-                    .find(|n| n.eq_ignore_ascii_case(&c.font.family));
-                fields = fields.push(
-                    row![
-                        pick_list(names, selected, move |v| edit(c, |cfg| cfg.font.family =
-                            v.into()))
-                        .placeholder("System monospace")
-                        .text_size(14)
-                        .width(Fill),
-                        chip("Import font", Choose(FileAction::ImportFont), true, a)
-                    ]
-                    .spacing(7)
-                    .align_y(Center),
-                );
-                fields = fields.push(
-                    container(
-                        text("Glass  →  Aa  0O  1Il  {}  =>")
-                            .size(c.font.size)
-                            .font(fonts::font_for(&c.font.family)),
-                    )
-                    .padding(13)
-                    .width(Fill)
-                    .style(move |_| surface(c.palette().background, 10.)),
-                );
-                range!("Font size", font.size, 8.0..=40., 0.5);
-                range!("Line height", font.line_height, 1.0..=2., 0.05);
-                toggle!("Ligatures", font.ligatures);
-                let mut styles = row![].spacing(3);
-                for name in ["block", "bar", "underline"] {
-                    styles = styles.push(chip(
-                        name,
-                        edit(c, |cfg| cfg.cursor.style = name.into()),
-                        c.cursor.style == name,
-                        a,
-                    ))
-                }
-                fields = fields.push(text("Cursor shape").size(14)).push(styles);
-                let mut blink = row![].spacing(5);
-                for (name, title) in [("fade", "Fade"), ("hard", "Blink"), ("off", "Steady")] {
-                    blink = blink.push(chip(
-                        title,
-                        edit(c, |cfg| cfg.cursor.blink = name.into()),
-                        c.cursor.blink == name,
-                        a,
-                    ));
-                }
-                fields = fields.push(text("Cursor animation").size(14)).push(blink);
-            }
-            3 => {
-                range!("Spring duration (seconds)", motion.spring, 0.1..=1., 0.05);
-                toggle!("Reduce motion", motion.reduce);
-                toggle!("Cursor glide", cursor.glide);
-                toggle!("Smooth scrolling", motion.smooth_scroll);
-            }
-            4 => {
-                fields = fields.push(
-                    text("Choose a shell to open it in a new tab.")
-                        .size(13)
-                        .color(MUTED),
-                );
-                for (i, p) in c.profiles.iter().enumerate() {
-                    let default = p.name == c.shell.default;
-                    fields = fields.push(column![
-                        row![
-                            chip(&p.name, Profile(i), true, a),
-                            space().width(Fill),
-                            chip(
-                                if default { "Default" } else { "Set default" },
-                                edit(c, |cfg| cfg.shell.default = p.name.clone()),
-                                default,
-                                a
-                            )
-                        ],
-                        text(&p.command).size(12)
-                    ])
-                }
-            }
-            2 => {
-                fields = fields.push(
-                    row![
-                        chip("Import theme", Choose(FileAction::ImportTheme), true, a),
-                        chip("Export current", Choose(FileAction::ExportTheme), false, a)
-                    ]
-                    .spacing(5),
-                );
-                fields = fields.push(
-                    text("Drop a Glass theme here to add it to your collection.")
-                        .size(13)
-                        .color(MUTED),
-                );
-                let mut cards = iced::widget::Grid::new()
-                    .columns(if compact { 1 } else { 2 })
-                    .spacing(9)
-                    .height(iced::Shrink);
-                for name in c.themes() {
-                    let p = c.palette_for(name);
-                    let active = *name == c.theme.name;
-                    let mut colors = row![].spacing(5);
-                    for color in p.ansi[1..7].iter().copied() {
-                        colors = colors.push(container(space().height(7).width(Fill)).style(
-                            move |_| container::background(color).border(iced::border::rounded(5)),
-                        ));
-                    }
-                    let card = column![
-                        row![
-                            text(label(name)).size(15).color(p.foreground),
-                            space().width(Fill),
-                            icon("check", p.accent).opacity(if active { 1.0_f32 } else { 0.0_f32 })
-                        ],
-                        colors
-                    ]
-                    .spacing(14);
-                    cards = cards.push(
-                        button(card)
-                            .padding(14)
-                            .width(Fill)
-                            .height(78.)
-                            .style(move |_, status| button::Style {
-                                background: Some(p.background.into()),
-                                border: Border {
-                                    width: 1.5,
-                                    color: if active || status == button::Status::Hovered {
-                                        p.accent
-                                    } else {
-                                        Color::WHITE.scale_alpha(0.1)
-                                    },
-                                    radius: 12.into(),
-                                },
-                                ..Default::default()
-                            })
-                            .on_press(Theme(name.clone())),
-                    );
-                }
-                fields = fields.push(cards);
-            }
-            6 => {
-                toggle!("Copy on select", copy_on_select);
-                toggle!("Allow OSC 52 clipboard writes", osc52);
-                fields = fields
-                    .push(text(format!("Scrollback  ·  {} lines", c.scrollback.lines)).size(14))
-                    .push(
-                        slider(0..=100000, c.scrollback.lines as i32, move |v| {
-                            edit(c, |cfg| cfg.scrollback.lines = v as usize)
-                        })
-                        .step(500),
-                    );
-            }
-            _ => {
-                fields = fields.push(
-                    text("Select a shortcut, then press its new keys.")
-                        .size(13)
-                        .color(MUTED),
-                );
-                for (name, key) in &c.keybindings {
-                    fields = fields.push(
-                        row![
-                            text(name.replace('_', " ")).size(14),
-                            space().width(Fill),
-                            chip(
-                                if self.bind.as_ref() == Some(name) {
-                                    "Press keys…"
-                                } else {
-                                    key
-                                },
-                                Bind(name.clone()),
-                                true,
-                                a
-                            )
-                        ]
-                        .align_y(Center),
-                    )
-                }
-            }
-        }
-        let body = container(
-            scrollable(fields.padding([4, 12]))
-                .id("settings-body")
-                .width(Fill)
-                .height(Fill),
-        )
-        .width(Fill);
-        column![
-            row![
-                text("Settings").size(22),
-                text(" / ").color(MUTED).size(17),
-                text(pages[self.page].1).size(16).color(a),
-                space().width(Fill),
-                tool("close", "Close", Panel(None), MUTED, false)
-            ]
-            .align_y(Center)
-            .spacing(5),
-            row![
-                scrollable(nav)
-                    .width(if compact { 49 } else { 161 })
-                    .height(Fill),
-                rule::vertical(1),
-                body
-            ]
-            .spacing(if compact { 4 } else { 12 })
-            .height(Fill)
-        ]
-        .spacing(18)
         .into()
     }
 }

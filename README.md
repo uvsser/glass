@@ -15,7 +15,7 @@ cd glass
 glass
 ```
 
-You can also clone with `git clone https://github.com/uvsser/glass.git`. The installer updates Glass for your account, adds its icon and launcher to the applications menu, and makes the executable available in `~/.cargo/bin` and `~/.local/bin` by default. Open **Glass** from the app launcher or type `glass` in any directory. If neither folder is on your PATH, run `~/.cargo/bin/glass`.
+You can also clone with `git clone https://github.com/uvsser/glass.git`. The installer updates Glass for your account, adds its icon and launcher to the applications menu, and makes the executable available in `~/.cargo/bin` and `~/.local/bin` by default. Run `./install.sh --desktop` to also place a Glass shortcut on desktops that support icons. Open **Glass** from the app launcher or type `glass` in any directory. If neither folder is on your PATH, run `~/.cargo/bin/glass`.
 
 To run directly from the checkout without installing, use `cargo run --locked --release`. The first build downloads and compiles the dependencies.
 
@@ -44,7 +44,7 @@ Glass creates `~/.config/glass/config.toml` under the standard config directory 
 | Ctrl+Shift+F | Search scrollback with a regular expression |
 | Esc | Dismiss a panel |
 
-Drag any edge or corner to resize the window. Double-click the empty title bar to maximize or restore it. Press Esc to turn off the magnifier.
+Drag any edge or corner to resize the window. Settings follows the window size. Drag its lower-right grip to adjust it or use the expand button beside Close. The menu keeps the terminal focused, so typing dismisses the menu and goes directly to your shell. Double-click the empty title bar to maximize or restore it. Press Esc to turn off the magnifier.
 
 Under **Settings → Text & cursor**, select an installed monospace family or import a TTF, OTF, or TTC file. Imported fonts are private to Glass. **Settings → Themes** includes 12 palettes and lets you import or export Glass theme files. You can also drop a font or theme onto its settings page. The file picker uses the desktop portal or Zenity.
 
