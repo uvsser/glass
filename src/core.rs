@@ -1,0 +1,322 @@
+//! One PTY and one independently parsed grid per pane.
+use crate::config::Profile;
+use alacritty_terminal::{
+    Term,
+    event::{Event, EventListener},
+    grid::Dimensions,
+    term::{Config, Osc52, TermMode},
+    vte::ansi::Processor,
+};
+use iced::keyboard::{Key, Modifiers, key::Named};
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use std::{
+    io::{ErrorKind, Read, Write},
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender},
+    },
+    thread,
+    time::Instant,
+};
+
+struct Size(PtySize);
+
+impl Dimensions for Size {
+    fn columns(&self) -> usize {
+        self.0.cols.into()
+    }
+    fn screen_lines(&self) -> usize {
+        self.0.rows.into()
+    }
+    fn total_lines(&self) -> usize {
+        self.screen_lines()
+    }
+}
+
+pub struct Listener {
+    input: Sender<Vec<u8>>,
+    events: SyncSender<Event>,
+}
+
+impl EventListener for Listener {
+    fn send_event(&self, event: Event) {
+        match event {
+            Event::PtyWrite(text) => {
+                let _ = self.input.send(text.into_bytes());
+            }
+            Event::MouseCursorDirty | Event::Wakeup => {}
+            // Never let a flood of bells or title changes block the parser.
+            other => {
+                let _ = self.events.try_send(other);
+            }
+        }
+    }
+}
+
+fn invalidate(dirty: &AtomicBool) {
+    if !dirty.swap(true, Ordering::AcqRel) {
+        crate::wake();
+    }
+}
+
+pub struct Session {
+    pub term: Arc<Mutex<Term<Listener>>>,
+    master: Box<dyn MasterPty + Send>,
+    child: Option<Box<dyn Child + Send + Sync>>,
+    input: Sender<Vec<u8>>,
+    events: Receiver<Event>,
+    dirty: Arc<AtomicBool>,
+    ended: Arc<AtomicBool>,
+    size: PtySize,
+}
+
+impl Session {
+    pub fn new(profile: &Profile, lines: usize, osc52: bool) -> Result<Self, String> {
+        let size = PtySize::default();
+        let pair = native_pty_system()
+            .openpty(size)
+            .map_err(|e| e.to_string())?;
+        let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+        let mut writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+        let mut cmd = CommandBuilder::new(&profile.command);
+        cmd.args(&profile.args);
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+        for (name, value) in &profile.env {
+            cmd.env(name, value);
+        }
+        if !profile.cwd.is_empty() {
+            let path = PathBuf::from(&profile.cwd);
+            if let Ok(suffix) = path.strip_prefix("~") {
+                let home = std::env::var_os("HOME").ok_or("HOME is unset")?;
+                cmd.cwd(PathBuf::from(home).join(suffix));
+            } else {
+                cmd.cwd(path);
+            }
+        }
+        let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+        drop(pair.slave);
+
+        let (input, writes) = mpsc::channel::<Vec<u8>>();
+        let (events, rx) = mpsc::sync_channel(128);
+        let listener = Listener {
+            input: input.clone(),
+            events,
+        };
+        let config = Config {
+            scrolling_history: lines,
+            osc52: if osc52 {
+                Osc52::OnlyCopy
+            } else {
+                Osc52::Disabled
+            },
+            ..Config::default()
+        };
+        let term = Arc::new(Mutex::new(Term::new(config, &Size(size), listener)));
+        let dirty = Arc::new(AtomicBool::new(false));
+        let ended = Arc::new(AtomicBool::new(false));
+        let session = Self {
+            term: term.clone(),
+            master: pair.master,
+            child: Some(child),
+            input,
+            events: rx,
+            dirty: dirty.clone(),
+            ended: ended.clone(),
+            size,
+        };
+
+        thread::spawn(move || {
+            for bytes in writes {
+                if writer.write_all(&bytes).is_err() {
+                    break;
+                }
+            }
+        });
+
+        // Bound buffered output while keeping blocking reads outside the grid lock.
+        let (output, chunks) = mpsc::sync_channel(8);
+        thread::spawn(move || {
+            let mut buf = [0u8; 16384];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if output.send(buf[..n].to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                    Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+        thread::spawn(move || {
+            let mut parser: Processor = Processor::new();
+            loop {
+                // Flush an abandoned synchronized update even if the PTY goes idle.
+                let block = match parser.sync_timeout().sync_timeout() {
+                    Some(deadline) => {
+                        chunks.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    }
+                    None => chunks.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                };
+                match block {
+                    Ok(bytes) => parser.advance(&mut *term.lock().unwrap(), &bytes),
+                    Err(RecvTimeoutError::Timeout) => parser.stop_sync(&mut *term.lock().unwrap()),
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+                invalidate(&dirty);
+            }
+            ended.store(true, Ordering::Release);
+            invalidate(&dirty);
+        });
+        Ok(session)
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.dirty.swap(false, Ordering::AcqRel)
+    }
+    pub fn drain(&mut self) -> Vec<Event> {
+        // Observe EOF before draining so the final title or bell cannot race Exit.
+        let ended = self.ended.swap(false, Ordering::AcqRel);
+        let mut events: Vec<_> = self.events.try_iter().collect();
+        if ended {
+            events.push(Event::Exit);
+        }
+        events
+    }
+    pub fn mode(&self) -> TermMode {
+        *self.term.lock().unwrap().mode()
+    }
+    pub fn cwd(&self) -> Option<String> {
+        let pid = self.child.as_ref()?.process_id()?;
+        std::fs::read_link(format!("/proc/{pid}/cwd"))
+            .ok()?
+            .into_os_string()
+            .into_string()
+            .ok()
+    }
+    pub fn resize(&mut self, cols: usize, rows: usize) {
+        let cols = cols.clamp(2, u16::MAX as usize) as u16;
+        let rows = rows.clamp(1, u16::MAX as usize) as u16;
+        if self.size.cols == cols && self.size.rows == rows {
+            return;
+        }
+        let new = PtySize {
+            cols,
+            rows,
+            ..self.size
+        };
+        if self.master.resize(new).is_ok() {
+            self.size = new;
+            self.term.lock().unwrap().resize(Size(new));
+            invalidate(&self.dirty);
+        }
+    }
+    pub fn write(&self, bytes: Vec<u8>) {
+        if !bytes.is_empty() {
+            let _ = self.input.send(bytes);
+        }
+    }
+    pub fn focus(&self, active: bool) {
+        if self.mode().contains(TermMode::FOCUS_IN_OUT) {
+            self.write(if active { b"\x1b[I" } else { b"\x1b[O" }.to_vec());
+        }
+    }
+    pub fn paste(&self, text: &str) {
+        let clean = text.replace(['\x1b', '\x03', '\u{9b}'], "");
+        let data = if self.mode().contains(TermMode::BRACKETED_PASTE) {
+            format!("\x1b[200~{clean}\x1b[201~")
+        } else {
+            clean.replace("\r\n", "\r").replace('\n', "\r")
+        };
+        self.write(data.into_bytes());
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // portable-pty allows a grace period on hangup. Never wait on the UI thread.
+        if let Some(mut child) = self.child.take() {
+            thread::spawn(move || {
+                if let Ok(None) = child.try_wait() {
+                    let _ = child.kill();
+                }
+                let _ = child.wait();
+            });
+        }
+    }
+}
+
+/// Encode XTerm modifiers, cursor/application keys and text committed by the IME.
+pub fn key(key: &Key, modifiers: Modifiers, text: Option<&str>, mode: TermMode) -> Vec<u8> {
+    use Named::*;
+    let ctrl = modifiers.control();
+    let alt = modifiers.alt();
+    let param = 1 + modifiers.shift() as u8 + 2 * alt as u8 + 4 * ctrl as u8;
+    let mut bytes = match key.as_ref() {
+        Key::Named(Enter) => vec![b'\r'],
+        Key::Named(Backspace) => vec![if ctrl { 8 } else { 127 }],
+        Key::Named(Tab) if modifiers.shift() => return b"\x1b[Z".to_vec(),
+        Key::Named(Tab) => vec![b'\t'],
+        Key::Named(Escape) => vec![27],
+        Key::Named(Space) => vec![if ctrl { 0 } else { 32 }],
+        Key::Named(named) => {
+            let suffix = match named {
+                ArrowUp => "A",
+                ArrowDown => "B",
+                ArrowRight => "C",
+                ArrowLeft => "D",
+                Home => "H",
+                End => "F",
+                F1 => "P",
+                F2 => "Q",
+                F3 => "R",
+                F4 => "S",
+                Insert => "2",
+                Delete => "3",
+                PageUp => "5",
+                PageDown => "6",
+                F5 => "15",
+                F6 => "17",
+                F7 => "18",
+                F8 => "19",
+                F9 => "20",
+                F10 => "21",
+                F11 => "23",
+                F12 => "24",
+                _ => return vec![],
+            };
+            return if suffix.as_bytes()[0].is_ascii_digit() {
+                if param == 1 {
+                    format!("\x1b[{suffix}~")
+                } else {
+                    format!("\x1b[{suffix};{param}~")
+                }
+            } else if param > 1 {
+                format!("\x1b[1;{param}{suffix}")
+            } else if mode.contains(TermMode::APP_CURSOR) || matches!(named, F1 | F2 | F3 | F4) {
+                format!("\x1bO{suffix}")
+            } else {
+                format!("\x1b[{suffix}")
+            }
+            .into_bytes();
+        }
+        Key::Character(c) if ctrl && c.len() == 1 => match c.as_bytes()[0] {
+            b' ' | b'2' => vec![0],
+            b'3'..=b'7' => vec![c.as_bytes()[0] - b'3' + 27],
+            b'8' | b'?' => vec![127],
+            ch @ (b'@'..=b'_' | b'a'..=b'z') => vec![ch & 31],
+            _ => text.unwrap_or(c).as_bytes().to_vec(),
+        },
+        Key::Character(c) => text.unwrap_or(c).as_bytes().to_vec(),
+        Key::Unidentified => text.unwrap_or_default().as_bytes().to_vec(),
+    };
+    if alt && !bytes.is_empty() {
+        bytes.insert(0, 27);
+    }
+    bytes
+}
