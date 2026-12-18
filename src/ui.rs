@@ -132,20 +132,26 @@ impl App {
         let mut tabs = row![].spacing(4).align_y(Center);
         let room = (self.size.width - if self.lens { 318. } else { 282. }).max(65.);
         let count = ((room / 132.).floor().max(1.) as usize).min(self.tabs.len());
-        let first = (self.index + 1).saturating_sub(count);
-        for (i, t) in self.tabs.iter().enumerate().skip(first).take(count) {
+        let pinned = self
+            .tabs
+            .partition_point(|t| t.pinned)
+            .min(count.saturating_sub(1));
+        let first = (self.index + 1).saturating_sub(count) + pinned;
+        let tab_width = ((room + 4.) / count as f32 - 4.).min(166.);
+        for (slot, i) in (0..pinned).chain(first..first + count - pinned).enumerate() {
+            let t = &self.tabs[i];
             let active = i == self.index;
-            let tab_width = (room + 4.) / count as f32 - 4.;
             let max_chars = ((tab_width - 75.) / 8.5).clamp(3., 32.) as usize;
             let shell = &self.shells[&t.focus];
-            let mut title = shell
-                .title
+            let mut title = self
+                .tab_title(t)
                 .chars()
                 .filter(|c| !c.is_control())
                 .take(max_chars + 1)
                 .collect::<String>();
             if title.trim().is_empty()
-                || (title.chars().count() > max_chars
+                || (t.name.is_none()
+                    && title.chars().count() > max_chars
                     && shell.name.chars().count() <= max_chars
                     && max_chars < 9)
             {
@@ -154,26 +160,36 @@ impl App {
             if title.chars().count() > max_chars {
                 title = title.chars().take(max_chars - 1).chain(['…']).collect();
             }
+            let glyph = if t.pinned { "pin" } else { "terminal" };
+            let caption = container(
+                row![
+                    icon(glyph, if active || t.pinned { accent } else { MUTED }),
+                    text(title).size(14).wrapping(text::Wrapping::None)
+                ]
+                .spacing(6)
+                .align_y(Center),
+            )
+            .padding([7, 9])
+            .width(tab_width - 31.)
+            .clip(true)
+            .style(move |_| container::Style {
+                text_color: Some(if active { accent } else { MUTED }),
+                background: active.then_some(accent.scale_alpha(0.16).into()),
+                border: iced::border::rounded(9),
+                ..Default::default()
+            });
             let tab = row![
-                container(
-                    button(
-                        row![
-                            icon("terminal", if active { accent } else { MUTED }),
-                            text(title).size(14)
-                        ]
-                        .align_y(Center)
-                        .spacing(6)
-                    )
-                    .padding([7, 9])
-                    .style(tint(accent, active))
-                    .clip(true)
+                mouse_area(caption)
+                    .interaction(Interaction::Pointer)
                     .on_press(Tab(i))
-                )
-                .max_width(tab_width - 31.)
-                .clip(true),
+                    .on_double_click(Panel(Some(super::Panel::Rename(t.id)))),
                 tool("close", "Close tab", CloseTab(t.focus), MUTED, false)
             ]
             .align_y(Center);
+            let tab = mouse_area(tab).on_right_press(Panel(Some(super::Panel::TabMenu(
+                t.id,
+                (15. + slot as f32 * (tab_width + 4.)) as usize,
+            ))));
             tabs = tabs.push(tab);
         }
         let mut header = row![
@@ -385,6 +401,60 @@ impl App {
                 );
             }
         }
+        if let Some(super::Panel::TabMenu(id, _) | super::Panel::Rename(id)) = self.panel
+            && let Some(tab) = self.tabs.iter().find(|t| t.id == id)
+        {
+            layers = layers.push(opaque(
+                mouse_area(space().width(Fill).height(Fill))
+                    .on_press(Panel(None))
+                    .on_right_press(Panel(None)),
+            ));
+            let sheet = |_: &iced::Theme| surface(PANEL, 12.);
+            if let Some(super::Panel::TabMenu(_, x)) = self.panel {
+                let menu = column![
+                    chip(
+                        if tab.pinned { "Unpin tab" } else { "Pin tab" },
+                        PinTab(id),
+                        false,
+                        BLUE
+                    )
+                    .width(Fill),
+                    chip(
+                        "Rename tab",
+                        Panel(Some(super::Panel::Rename(id))),
+                        false,
+                        BLUE
+                    )
+                    .width(Fill)
+                ]
+                .spacing(2);
+                layers = layers.push(
+                    container(opaque(container(menu).padding(6).width(160).style(sheet)))
+                        .padding(iced::Padding::default().left(x as f32).top(49.)),
+                );
+            } else {
+                let content = column![
+                    text("Rename tab").size(18),
+                    text_input("Use shell title", &self.query)
+                        .id("rename")
+                        .on_input(Query)
+                        .on_submit(Submit),
+                    row![
+                        space().width(Fill),
+                        chip("Cancel", Panel(None), false, BLUE),
+                        chip("Save", Submit, true, BLUE)
+                    ]
+                    .spacing(6)
+                ]
+                .spacing(12);
+                layers = layers.push(
+                    container(opaque(
+                        container(content).width(350).padding(16).style(sheet),
+                    ))
+                    .center(Fill),
+                );
+            }
+        }
         if let Some(e) = &self.error {
             layers = layers.push(
                 container(
@@ -514,7 +584,6 @@ impl App {
             .spacing(12)
             .height(iced::Shrink);
         for (i, t) in self.tabs.iter().enumerate() {
-            let s = &self.shells[&t.focus];
             let preview = PaneGrid::new(&t.panes, |_, id, _| {
                 let shell = &self.shells[id];
                 let bg = self
@@ -529,8 +598,8 @@ impl App {
             })
             .spacing(2)
             .on_click(move |_| Tab(i));
-            let name = s
-                .title
+            let name = self
+                .tab_title(t)
                 .chars()
                 .filter(|c| !c.is_control())
                 .take(26)
@@ -539,7 +608,7 @@ impl App {
                 button(
                     column![
                         row![
-                            icon("terminal", a),
+                            icon(if t.pinned { "pin" } else { "terminal" }, a),
                             text(name).size(14),
                             space().width(Fill),
                             text(format!("{:02}", i + 1)).color(MUTED).size(12)

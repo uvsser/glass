@@ -32,6 +32,8 @@ Glass creates `~/.config/glass/config.toml` under the standard config directory 
 | Ctrl+, | Open settings |
 | Ctrl+Shift+N | Open a new window |
 | Ctrl+Shift+A | Show open tabs with live previews |
+| Ctrl+Shift+P | Pin or unpin the active tab |
+| Ctrl+Shift+R | Rename the active tab |
 | Ctrl+Shift+M | Magnify the text under the pointer |
 | Ctrl++ / Ctrl+− / Ctrl+0 | Increase, decrease, or reset font size |
 | Ctrl+Shift+/ | View or rebind shortcuts |
@@ -43,6 +45,8 @@ Glass creates `~/.config/glass/config.toml` under the standard config directory 
 | Ctrl+Shift+C / V | Copy / paste |
 | Ctrl+Shift+F | Search scrollback with a regular expression |
 | Esc | Dismiss a panel |
+
+Right-click a tab to pin or rename it. Double-click its title to rename quickly. Save an empty name to restore the shell title. Pinned tabs stay on the left for this window session.
 
 Drag any edge or corner to resize the window. Settings follows the window size. Drag its lower-right grip to adjust it or use the expand button beside Close. The menu keeps the terminal focused, so typing dismisses the menu and goes directly to your shell. Double-click the empty title bar to maximize or restore it. Press Esc to turn off the magnifier.
 

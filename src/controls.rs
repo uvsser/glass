@@ -16,6 +16,7 @@ pub fn window_icon() -> Option<window::Icon> {
 pub fn icon(name: &str, color: Color) -> svg::Svg<'static> {
     let path = match name {
         "resize" => "M5 19L19 5M12 19l7-7",
+        "pin" => "M15 3l6 6-3 1-5 5v4l-8-8h4l5-5zM9 15l-6 6",
         "tabs" => {
             "M5 8h10a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2ZM8 4h11a2 2 0 0 1 2 2v10"
         }

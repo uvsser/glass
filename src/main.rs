@@ -50,7 +50,7 @@ fn main() -> iced::Result {
     fonts::init();
     let cfg = Config::load().unwrap_or_default();
     iced::application(App::boot, App::update, App::view)
-        .title(|a: &App| format!("{} — Glass", a.active().title))
+        .title(|a: &App| format!("{} — Glass", a.tab_title(&a.tabs[a.index])))
         .window(window::Settings {
             icon: controls::window_icon(),
             transparent: true,
@@ -83,6 +83,9 @@ fn main() -> iced::Result {
         .run()
 }
 struct Tab {
+    id: usize,
+    pinned: bool,
+    name: Option<String>,
     panes: pane_grid::State<usize>,
     focus: usize,
 }
@@ -100,6 +103,8 @@ enum Panel {
     Menu,
     Tabs,
     About,
+    TabMenu(usize, usize),
+    Rename(usize),
 }
 #[derive(Debug, Clone, Copy)]
 enum FileAction {
@@ -150,6 +155,7 @@ enum Message {
     Tab(usize),
     Close(usize),
     CloseTab(usize),
+    PinTab(usize),
     Split(pane_grid::ResizeEvent),
     Drag,
     Minimize,
@@ -269,13 +275,17 @@ impl App {
     fn subscriptions(&self) -> Subscription<Message> {
         let mut subs = vec![
             Subscription::run(|| SIGNAL.1.clone()).map(|_| Message::Wake),
-            iced::event::listen_with(|event, _, _| match event {
+            iced::event::listen_with(|event, status, _| match event {
                 iced::Event::Keyboard(keyboard::Event::KeyPressed {
                     key,
                     modifiers,
                     text,
                     ..
-                }) => Some(Message::Key(key, modifiers, text.map(|s| s.to_string()))),
+                }) if status == iced::event::Status::Ignored
+                    || key == Key::Named(Named::Escape) =>
+                {
+                    Some(Message::Key(key, modifiers, text.map(|s| s.to_string())))
+                }
                 iced::Event::Window(window::Event::FileDropped(path)) => {
                     Some(Message::Dropped(path))
                 }
@@ -310,7 +320,7 @@ impl App {
         Subscription::batch(subs)
     }
     fn terminal_focused(&self) -> bool {
-        self.focused && matches!(self.panel, None | Some(Panel::Menu))
+        self.focused && matches!(self.panel, None | Some(Panel::Menu | Panel::TabMenu(..)))
     }
     fn settings_size(&self) -> Size {
         let available = Size::new(
@@ -329,11 +339,16 @@ impl App {
             desired.height.max(256.).min(available.height),
         )
     }
-    fn id(&self) -> usize {
+    fn pane_id(&self) -> usize {
         self.tabs[self.index].focus
     }
+    fn tab_title<'a>(&'a self, tab: &'a Tab) -> &'a str {
+        tab.name
+            .as_deref()
+            .unwrap_or(&self.shells[&tab.focus].title)
+    }
     fn active(&self) -> &Shell {
-        &self.shells[&self.id()]
+        &self.shells[&self.pane_id()]
     }
     fn spawn(&mut self, axis: Option<Axis>, profile: Option<usize>) {
         let mut p = profile
@@ -368,6 +383,9 @@ impl App {
                 } else {
                     self.index = self.tabs.len();
                     self.tabs.push(Tab {
+                        id,
+                        pinned: false,
+                        name: None,
                         focus: id,
                         panes: pane_grid::State::new(id).0,
                     });
@@ -434,7 +452,7 @@ impl App {
             }
         }
         let mut tasks = vec![];
-        let active = self.id();
+        let active = self.pane_id();
         for (&id, s) in &mut self.shells {
             if !s.session.dirty() {
                 continue;
@@ -524,6 +542,12 @@ impl App {
     }
     fn action(&mut self, name: &str) -> Task<Message> {
         match name {
+            "pin_tab" => return self.handle(Message::PinTab(self.tabs[self.index].id)),
+            "rename_tab" => {
+                return self.handle(Message::Panel(Some(Panel::Rename(
+                    self.tabs[self.index].id,
+                ))));
+            }
             "new_tab" => self.spawn(None, None),
             "new_window" => {
                 match std::env::current_exe()
@@ -556,7 +580,7 @@ impl App {
             "reset_zoom" => return self.handle(Message::Zoom(0)),
             "split_right" => self.spawn(Some(Axis::Vertical), None),
             "split_down" => self.spawn(Some(Axis::Horizontal), None),
-            "close_tab" => return self.close(self.id()),
+            "close_tab" => return self.close(self.pane_id()),
             "next_pane" => {
                 let tab = &mut self.tabs[self.index];
                 let mut ids: Vec<_> = tab.panes.iter().map(|(_, id)| *id).collect();
@@ -588,7 +612,7 @@ impl App {
                     return clipboard::write(t);
                 }
             }
-            "paste" => return self.handle(Message::Paste(self.id())),
+            "paste" => return self.handle(Message::Paste(self.pane_id())),
             "quake" => {
                 self.quake = !self.quake;
                 let on = self.quake;
@@ -612,11 +636,16 @@ impl App {
         Task::none()
     }
     fn update(&mut self, msg: Message) -> Task<Message> {
-        let before = self.id();
+        let before = self.pane_id();
         let was = self.terminal_focused();
         let task = self.handle(msg);
+        if let Some(Panel::Rename(id) | Panel::TabMenu(id, _)) = self.panel
+            && !self.tabs.iter().any(|t| t.id == id)
+        {
+            self.panel = None;
+        }
         let now = self.terminal_focused();
-        if before != self.id() || was != now {
+        if before != self.pane_id() || was != now {
             if was && let Some(s) = self.shells.get(&before) {
                 s.session.focus(false)
             }
@@ -784,6 +813,17 @@ impl App {
                     self.index = i
                 }
             }
+            PinTab(id) => {
+                self.panel = None;
+                if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
+                    let active = self.tabs[self.index].id;
+                    let mut tab = self.tabs.remove(i);
+                    tab.pinned = !tab.pinned;
+                    let at = self.tabs.partition_point(|t| t.pinned);
+                    self.tabs.insert(at, tab);
+                    self.index = self.tabs.iter().position(|t| t.id == active).unwrap();
+                }
+            }
             CloseTab(id) => {
                 if let Some(tab) = self
                     .tabs
@@ -823,6 +863,12 @@ impl App {
                 self.bind = None;
                 self.transition = Instant::now();
                 self.progress = if self.cfg.motion.reduce { 1. } else { 0. };
+                if let Some(crate::Panel::Rename(id)) = p
+                    && let Some(tab) = self.tabs.iter().find(|t| t.id == id)
+                {
+                    self.query = self.tab_title(tab).to_owned();
+                    return operation::focus("rename").chain(operation::select_all("rename"));
+                }
                 if matches!(p, Some(crate::Panel::Palette | crate::Panel::Search)) {
                     return operation::focus("query");
                 }
@@ -839,6 +885,19 @@ impl App {
             }
             Query(s) => self.query = s,
             Submit => match self.panel {
+                Some(crate::Panel::Rename(id)) => {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                        let name: String = self
+                            .query
+                            .trim()
+                            .chars()
+                            .filter(|c| !c.is_control())
+                            .take(80)
+                            .collect();
+                        tab.name = (!name.is_empty()).then_some(name);
+                    }
+                    return self.handle(Panel(None));
+                }
                 Some(crate::Panel::Search) => self.search(),
                 Some(crate::Panel::Palette) => {
                     if let Some(name) = self.commands().next().cloned() {

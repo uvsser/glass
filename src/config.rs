@@ -107,6 +107,8 @@ fn shortcuts() -> BTreeMap<String, String> {
         ("reset_zoom", "ctrl+0"),
         ("shortcuts", "ctrl+shift+/"),
         ("menu", "f10"),
+        ("rename_tab", "ctrl+shift+r"),
+        ("pin_tab", "ctrl+shift+p"),
         ("new_tab", "ctrl+shift+t"),
         ("close_tab", "ctrl+shift+w"),
         ("next_tab", "ctrl+tab"),
