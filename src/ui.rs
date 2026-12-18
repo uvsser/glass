@@ -1,4 +1,5 @@
 mod settings;
+mod tools;
 use super::*;
 use controls::{LOGO, icon, tool};
 use iced::{color, mouse::Interaction, window::Direction as Edge};
@@ -124,12 +125,7 @@ fn edit(cfg: &Config, change: impl FnOnce(&mut Config)) -> Message {
     Change(Box::new(c))
 }
 impl App {
-    pub fn view(&self) -> Element<'_, Message> {
-        let cfg = &self.cfg;
-        let tab = &self.tabs[self.index];
-        let pal = cfg.palette_for(self.active().theme.as_deref().unwrap_or(&cfg.theme.name));
-        let accent = pal.accent;
-        let mut tabs = row![].spacing(4).align_y(Center);
+    pub fn tab_geometry(&self) -> (f32, usize, usize, usize, f32) {
         let room = (self.size.width - if self.lens { 318. } else { 282. }).max(65.);
         let count = ((room / 132.).floor().max(1.) as usize).min(self.tabs.len());
         let pinned = self
@@ -138,6 +134,15 @@ impl App {
             .min(count.saturating_sub(1));
         let first = (self.index + 1).saturating_sub(count) + pinned;
         let tab_width = ((room + 4.) / count as f32 - 4.).min(154.);
+        (room, count, pinned, first, tab_width)
+    }
+    pub fn view(&self) -> Element<'_, Message> {
+        let cfg = &self.cfg;
+        let tab = &self.tabs[self.index];
+        let pal = cfg.palette_for(self.active().theme.as_deref().unwrap_or(&cfg.theme.name));
+        let accent = pal.accent;
+        let mut tabs = row![].spacing(4).align_y(Center);
+        let (_, count, pinned, first, tab_width) = self.tab_geometry();
         for (slot, i) in (0..pinned).chain(first..first + count - pinned).enumerate() {
             let t = &self.tabs[i];
             let active = i == self.index;
@@ -160,6 +165,18 @@ impl App {
             if title.chars().count() > max_chars {
                 title = title.chars().take(max_chars - 1).chain(['…']).collect();
             }
+            let status = t
+                .panes
+                .iter()
+                .map(|(_, id)| self.shells[id].info.status)
+                .max_by_key(|s| match *s {
+                    "● " => 3,
+                    "× " => 2,
+                    "✓ " => 1,
+                    _ => 0,
+                })
+                .unwrap_or_default();
+            title.insert_str(0, status);
             let mut caption = row![].spacing(7).align_y(Center);
             if t.pinned {
                 caption = caption.push(icon("pin", accent));
@@ -176,7 +193,7 @@ impl App {
             let tab = row![
                 mouse_area(caption)
                     .interaction(Interaction::Pointer)
-                    .on_press(Tab(i))
+                    .on_press(Begin(i))
                     .on_double_click(Panel(Some(super::Panel::Rename(t.id)))),
                 tool("close", "Close tab", CloseTab(t.focus), MUTED, false)
             ]
@@ -185,6 +202,12 @@ impl App {
                 t.id,
                 (15. + slot as f32 * (tab_width + 4.)) as usize,
             ))));
+            if let Some((at, t)) = self.util.closed
+                && at == i
+                && !cfg.motion.reduce
+            {
+                tabs = tabs.push(space().width(tab_width * (1. - self.slide_progress(t)).powi(3)))
+            }
             tabs = tabs.push(tab);
         }
         let slot = |index: usize| index.min(count - 1) as f32;
@@ -282,6 +305,11 @@ impl App {
                 selected && self.terminal_focused(),
                 s.theme.as_deref(),
                 self.lens && self.panel.is_none(),
+                if selected && self.terminal_focused() {
+                    &s.info.suggestion
+                } else {
+                    ""
+                },
             );
             pane_grid::Content::new(container(grid).padding(3).style(move |_| {
                 if tab.panes.len() > 1 {
@@ -302,16 +330,37 @@ impl App {
         .on_resize(6, Split)
         .on_click(|p| Focus(*tab.panes.get(p).unwrap()));
         let pad = cfg.window.padding;
-        let mut body = column![container(header).padding([9, 12])];
+        let mut body = column![];
+        if !self.util.zen {
+            body = body.push(container(header).padding([9, 12]))
+        }
+        if self.util.detach {
+            body = body.push(text("    Release to detach into a new window").color(BLUE))
+        }
+        if tab.broadcast {
+            body = body.push(chip(
+                "Broadcasting to all panes  ·  Stop",
+                Action("broadcast".into()),
+                true,
+                color!(0xffb768),
+            ))
+        }
         if self.panel == Some(super::Panel::Search) {
             body = body.push(
                 container(
                     row![
-                        text_input("Search scrollback (regex)", &self.query)
+                        text_input("Find", &self.query)
                             .id("query")
                             .on_input(Query)
                             .on_submit(Submit),
-                        chip("Find previous", Submit, true, accent),
+                        chip("Aa", Util(productivity::Msg::Case), self.util.case, accent),
+                        chip(
+                            ".*",
+                            Util(productivity::Msg::Regex),
+                            self.util.regex,
+                            accent
+                        ),
+                        chip("Find", Submit, true, accent),
                         chip("×", Panel(None), false, accent)
                     ]
                     .spacing(8),
@@ -329,7 +378,14 @@ impl App {
                 })
                 .height(Fill),
         );
-        let mut layers = stack![body];
+        if !self.util.zen
+            && self.cfg.git_status
+            && self.util.git_id == Some(self.pane_id())
+            && !self.util.git.is_empty()
+        {
+            body = body.push(container(text(&self.util.git).size(12).color(MUTED)).padding([3, 14]))
+        }
+        let mut layers = stack![self.wallpaper(), body];
 
         let t = self.progress;
         let offset = if t >= 1. || cfg.motion.reduce {
@@ -341,6 +397,8 @@ impl App {
             self.panel,
             Some(
                 super::Panel::Settings
+                    | super::Panel::Tools
+                    | super::Panel::Confirm
                     | super::Panel::Palette
                     | super::Panel::Tabs
                     | super::Panel::About
@@ -378,6 +436,8 @@ impl App {
                 layers = layers.push(container(opaque(self.settings())).center(Fill));
             } else if self.panel != Some(super::Panel::Palette) {
                 let (content, w, h): (Element<'_, Message>, f32, f32) = match self.panel {
+                    Some(super::Panel::Tools) => (self.tools_view(), 660., 470.),
+                    Some(super::Panel::Confirm) => (self.confirm_view(), 420., 190.),
                     Some(super::Panel::Tabs) => (self.overview(), 780., 510.),
                     _ => (self.about(), 350., 286.),
                 };
@@ -444,7 +504,8 @@ impl App {
                         false,
                         BLUE
                     )
-                    .width(Fill)
+                    .width(Fill),
+                    chip("Detach tab", Detach(id), false, BLUE).width(Fill)
                 ]
                 .spacing(2);
                 layers = layers.push(
@@ -496,7 +557,7 @@ impl App {
             .height(Fill)
             .style(move |_| {
                 surface(
-                    pal.background.scale_alpha(cfg.window.opacity),
+                    pal.background.scale_alpha(self.opacity()),
                     cfg.window.radius,
                 )
             })
@@ -565,6 +626,7 @@ impl App {
             ("plus", "new_tab"),
             ("window", "new_window"),
             ("tabs", "show_open_tabs"),
+            ("keys", "tools"),
             ("settings", "settings"),
             ("keys", "shortcuts"),
             ("about", "about"),

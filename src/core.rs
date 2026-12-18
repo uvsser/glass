@@ -70,12 +70,37 @@ pub struct Session {
     dirty: Arc<AtomicBool>,
     ended: Arc<AtomicBool>,
     size: PtySize,
+    history: std::cell::Cell<(usize, bool, usize)>,
+    direct_command: bool,
     prompts: Arc<Mutex<std::collections::VecDeque<usize>>>,
     finished: Arc<AtomicBool>,
+    status: Arc<Mutex<Option<i32>>>,
+}
+
+/// Only interactive system shells can be reopened automatically.
+pub fn is_shell(profile: &Profile) -> bool {
+    let path = std::path::Path::new(&profile.command);
+    matches!(
+        path.parent().and_then(|p| p.to_str()),
+        Some("/bin" | "/usr/bin" | "/usr/local/bin")
+    ) && matches!(
+        path.file_name().and_then(|n| n.to_str()),
+        Some("sh" | "bash" | "zsh" | "fish" | "nu" | "dash" | "ksh" | "tcsh" | "csh")
+    ) && profile.args.iter().all(|arg| {
+        matches!(
+            arg.as_str(),
+            "-l" | "-i" | "--login" | "--interactive" | "--norc" | "--noprofile"
+        )
+    })
 }
 
 impl Session {
-    pub fn new(profile: &Profile, lines: usize, osc52: bool) -> Result<Self, String> {
+    pub fn new(
+        profile: &Profile,
+        lines: usize,
+        osc52: bool,
+        memory_mb: usize,
+    ) -> Result<Self, String> {
         let size = PtySize::default();
         let pair = native_pty_system()
             .openpty(size)
@@ -107,13 +132,17 @@ impl Session {
             input: input.clone(),
             events,
         };
-        let config = Self::options(lines, osc52);
+        let config = Self::options(lines, osc52, memory_mb, size.cols);
         let term = Arc::new(Mutex::new(Term::new(config, &Size(size), listener)));
         let dirty = Arc::new(AtomicBool::new(false));
         let ended = Arc::new(AtomicBool::new(false));
         let prompts = Arc::new(Mutex::new(std::collections::VecDeque::new()));
         let finished = Arc::new(AtomicBool::new(false));
+        let status = Arc::new(Mutex::new(None));
         let session = Self {
+            status: status.clone(),
+            history: std::cell::Cell::new((lines, osc52, memory_mb)),
+            direct_command: !is_shell(profile),
             prompts: prompts.clone(),
             finished: finished.clone(),
             term: term.clone(),
@@ -169,6 +198,7 @@ impl Session {
                         while let Some(end) = scanner.next(remaining) {
                             parser.advance(&mut *t, &remaining[..end]);
                             remaining = &remaining[end..];
+                            *status.lock().unwrap() = scanner.status;
                             let grid = t.grid();
                             let row = grid.history_size() + grid.cursor.point.line.0 as usize;
                             let mut marks = prompts.lock().unwrap();
@@ -198,9 +228,14 @@ impl Session {
         Ok(session)
     }
 
-    fn options(lines: usize, osc52: bool) -> Config {
+    fn options(lines: usize, osc52: bool, memory_mb: usize, columns: u16) -> Config {
+        // Budget the backing cells at the current width. Combining characters
+        // and hyperlinks may allocate additional storage outside the grid.
+        let row_bytes =
+            usize::from(columns) * std::mem::size_of::<alacritty_terminal::term::cell::Cell>() + 32;
+        let max_rows = memory_mb.saturating_mul(1024 * 1024) / row_bytes;
         Config {
-            scrolling_history: lines,
+            scrolling_history: lines.min(max_rows),
             osc52: if osc52 {
                 Osc52::OnlyCopy
             } else {
@@ -210,12 +245,57 @@ impl Session {
         }
     }
 
-    pub fn configure(&self, lines: usize, osc52: bool) {
-        self.term
-            .lock()
-            .unwrap()
-            .set_options(Self::options(lines, osc52));
+    pub fn configure(&self, lines: usize, osc52: bool, memory_mb: usize) {
+        self.history.set((lines, osc52, memory_mb));
+        self.term.lock().unwrap().set_options(Self::options(
+            lines,
+            osc52,
+            memory_mb,
+            self.size.cols,
+        ));
         invalidate(&self.dirty);
+    }
+
+    pub fn exit_status(&self) -> Option<i32> {
+        *self.status.lock().unwrap()
+    }
+    /// Read only what the shell has actually drawn. Readline disables tty echo
+    /// and draws input itself, so tracking key presses risks capturing secrets.
+    pub fn visible_command(&self) -> Option<String> {
+        use alacritty_terminal::index::{Column, Point};
+        self.master.process_group_leader()?;
+        if self.busy() {
+            return None;
+        }
+        let term = self.term.lock().ok()?;
+        let grid = term.grid();
+        let cursor = grid.cursor.point;
+        if term.mode().contains(TermMode::ALT_SCREEN)
+            || grid.display_offset() != 0
+            || cursor.column.0 == 0
+        {
+            return None;
+        }
+        // Suppress completions while editing inside a command.
+        if (cursor.column.0..grid.columns()).any(|col| grid[cursor.line][Column(col)].c != ' ') {
+            return None;
+        }
+        let line = term.bounds_to_string(
+            Point::new(cursor.line, Column(0)),
+            Point::new(cursor.line, Column(cursor.column.0 - 1)),
+        );
+        let offset = ["$ ", "# ", "% ", "> ", "❯ ", "➜ ", "λ ", "❱ ", "➤ ", "› "]
+            .iter()
+            .filter_map(|mark| line.rfind(mark).map(|i| i + mark.len()))
+            .max()?;
+        let command = &line[offset..];
+        if command.is_empty()
+            || command.starts_with(char::is_whitespace)
+            || command.chars().any(char::is_control)
+        {
+            return None;
+        }
+        Some(command.to_string())
     }
 
     pub fn command_finished(&self) -> bool {
@@ -247,6 +327,20 @@ impl Session {
     pub fn mode(&self) -> TermMode {
         *self.term.lock().unwrap().mode()
     }
+    /// Foreground process groups cover job-control shells. Also check children
+    /// for shells without job control and background tasks.
+    pub fn busy(&self) -> bool {
+        let Some(pid) = self.child.as_ref().and_then(|c| c.process_id()) else {
+            return false;
+        };
+        let Some(group) = self.master.process_group_leader() else {
+            return false;
+        };
+        self.direct_command
+            || group as u32 != pid
+            || std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
+                .is_ok_and(|children| !children.trim().is_empty())
+    }
     pub fn cwd(&self) -> Option<String> {
         let pid = self.child.as_ref()?.process_id()?;
         std::fs::read_link(format!("/proc/{pid}/cwd"))
@@ -267,8 +361,20 @@ impl Session {
             ..self.size
         };
         if self.master.resize(new).is_ok() {
+            let (lines, osc52, mb) = self.history.get();
+            let before = Self::options(lines, osc52, mb, self.size.cols);
+            let after = Self::options(lines, osc52, mb, new.cols);
+            let mut term = self.term.lock().unwrap();
+            if after.scrolling_history < before.scrolling_history {
+                term.set_options(after);
+                term.resize(Size(new));
+            } else {
+                term.resize(Size(new));
+                if after.scrolling_history != before.scrolling_history {
+                    term.set_options(after);
+                }
+            }
             self.size = new;
-            self.term.lock().unwrap().resize(Size(new));
             invalidate(&self.dirty);
         }
     }

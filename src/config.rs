@@ -21,6 +21,11 @@ macro_rules! section {
 section!(Window {
     blur: f32 = 28.,
     opacity: f32 = 0.42,
+    adaptive: bool = false,
+    wallpaper: String = String::new(),
+    wallpaper_fit: String = "cover".into(),
+    wallpaper_opacity: f32 = 0.6,
+    wallpaper_blur: f32 = 0.,
     radius: f32 = 14.,
     padding: f32 = 22.,
     decorations: String = "custom".into()
@@ -42,10 +47,11 @@ section!(Motion {
     reduce: bool = false
 });
 section!(Scrollback {
-    lines: usize = 10000
+    lines: usize = 10000,
+    memory_mb: usize = 64
 });
 section!(Theme {
-    name: String = "aurora".into()
+    name: String = "aurora".into(), automatic: bool = false, colors: Vec<String> = vec![]
 });
 section!(Shell {
     default: String = shells()[0].name.clone()
@@ -98,6 +104,14 @@ fn shells() -> &'static [Profile] {
 
 fn shortcuts() -> BTreeMap<String, String> {
     [
+        ("zen", "ctrl+shift+f11"),
+        ("zoom_pane", "ctrl+shift+z"),
+        ("broadcast", "ctrl+shift+b"),
+        ("history", "ctrl+shift+h"),
+        ("snippets", "ctrl+shift+j"),
+        ("ssh", "ctrl+shift+s"),
+        ("detach_tab", "ctrl+alt+d"),
+        ("tools", "ctrl+alt+p"),
         ("new_window", "ctrl+shift+n"),
         ("show_open_tabs", "ctrl+shift+a"),
         ("fullscreen", "f11"),
@@ -131,6 +145,9 @@ fn shortcuts() -> BTreeMap<String, String> {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
+    pub suggestions: bool,
+    pub git_status: bool,
+    pub restore_session: bool,
     pub copy_on_select: bool,
     pub osc52: bool,
     pub window: Window,
@@ -149,6 +166,9 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            suggestions: true,
+            git_status: true,
+            restore_session: true,
             copy_on_select: false,
             osc52: false,
             window: Window::default(),
@@ -171,6 +191,17 @@ pub struct Palette {
     pub background: Color,
     pub accent: Color,
     pub ansi: [Color; 16],
+}
+
+impl Palette {
+    pub fn slot(&mut self, index: usize) -> &mut Color {
+        match index {
+            0 => &mut self.foreground,
+            1 => &mut self.background,
+            2 => &mut self.accent,
+            _ => &mut self.ansi[index - 3],
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -246,6 +277,32 @@ fn builtins() -> BTreeMap<String, Palette> {
     };
     [
         ("aurora", aurora),
+        (
+            "daylight",
+            Palette {
+                foreground: color!(0x17263c),
+                background: color!(0xf3f6fc),
+                accent: color!(0x275dbd),
+                ansi: [
+                    color!(0x242835),
+                    color!(0xb4243d),
+                    color!(0x126842),
+                    color!(0x88570a),
+                    color!(0x1952ac),
+                    color!(0x8f318a),
+                    color!(0x006671),
+                    color!(0x525b68),
+                    color!(0x646a75),
+                    color!(0xc41426),
+                    color!(0x087850),
+                    color!(0x936006),
+                    color!(0x1749cc),
+                    color!(0x962faf),
+                    color!(0x087484),
+                    color!(0x333547),
+                ],
+            },
+        ),
         (
             "abyss",
             tinted(
@@ -447,11 +504,32 @@ impl Config {
         self.palette_for(&self.theme.name)
     }
 
+    pub fn select_theme(&mut self, name: String) {
+        self.theme.name = name;
+        self.theme.automatic = false;
+        self.theme.colors.clear();
+    }
+
     pub fn palette_for(&self, name: &str) -> Palette {
-        self.palettes
-            .get(name)
-            .copied()
-            .unwrap_or(self.palettes["aurora"])
+        let active = name == self.theme.name;
+        let mut palette = if active && self.theme.automatic && !crate::custom::is_dark() {
+            self.palettes["daylight"]
+        } else {
+            self.palettes
+                .get(name)
+                .copied()
+                .unwrap_or(self.palettes["aurora"])
+        };
+        if active {
+            for (index, hex) in self.theme.colors.iter().enumerate() {
+                if !hex.is_empty()
+                    && let Ok(value) = hex.parse()
+                {
+                    *palette.slot(index) = value;
+                }
+            }
+        }
+        palette
     }
 
     pub fn export_theme(&self, path: &Path) -> Result<(), String> {
@@ -543,6 +621,8 @@ impl Config {
         for (table, key, value, min, max) in [
             ("window", "blur", w.blur, 0., 60.),
             ("window", "opacity", w.opacity, 0., 1.),
+            ("window", "wallpaper_opacity", w.wallpaper_opacity, 0., 1.),
+            ("window", "wallpaper_blur", w.wallpaper_blur, 0., 60.),
             ("window", "radius", w.radius, 0., 28.),
             ("window", "padding", w.padding, 6., 40.),
             ("font", "size", self.font.size, 8., 40.),
@@ -557,6 +637,16 @@ impl Config {
                 ));
             }
         }
+        if !matches!(
+            w.wallpaper_fit.as_str(),
+            "cover" | "fit" | "stretch" | "center"
+        ) {
+            return Err(invalid(
+                "window",
+                "wallpaper_fit",
+                "must be cover, fit, stretch or center",
+            ));
+        }
         if !matches!(w.decorations.as_str(), "native" | "custom") {
             return Err(invalid("window", "decorations", "must be native or custom"));
         }
@@ -569,6 +659,26 @@ impl Config {
         }
         if !matches!(self.cursor.blink.as_str(), "fade" | "hard" | "off") {
             return Err(invalid("cursor", "blink", "must be fade, hard or off"));
+        }
+        if !(1..=4096).contains(&self.scrollback.memory_mb) {
+            return Err(invalid(
+                "scrollback",
+                "memory_mb",
+                "must be between 1 and 4096",
+            ));
+        }
+        if self.theme.colors.len() > 19
+            || self
+                .theme
+                .colors
+                .iter()
+                .any(|s| !s.is_empty() && (!s.is_ascii() || s.parse::<Color>().is_err()))
+        {
+            return Err(invalid(
+                "theme",
+                "colors",
+                "requires up to 19 hex colors or empty strings",
+            ));
         }
         if self.scrollback.lines > 100_000 {
             return Err(invalid("scrollback", "lines", "must not exceed 100000"));

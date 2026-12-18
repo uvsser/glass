@@ -5,10 +5,14 @@ use crate::{
     core::Session,
 };
 use alacritty_terminal::{
-    grid::{Dimensions, Scroll},
+    grid::{Dimensions, Indexed, Scroll},
     index::{Column, Line, Point as CellPoint, Side},
     selection::{Selection, SelectionType},
-    term::{TermMode, cell::Flags, color::Colors},
+    term::{
+        TermDamage, TermMode,
+        cell::{Cell, Flags},
+        color::Colors,
+    },
     vte::ansi::{Color as Ansi, CursorShape, NamedColor},
 };
 use iced::{
@@ -30,6 +34,7 @@ pub fn view<'a>(
     focused: bool,
     theme: Option<&'a str>,
     lens: bool,
+    suggestion: &'a str,
 ) -> Element<'a, Message> {
     Element::new(Grid {
         id,
@@ -38,6 +43,7 @@ pub fn view<'a>(
         focused,
         theme,
         lens,
+        suggestion,
         preview: false,
     })
 }
@@ -50,10 +56,12 @@ pub fn preview<'a>(shell: &'a crate::Shell, config: &'a Config) -> Element<'a, M
         focused: false,
         theme: shell.theme.as_deref(),
         lens: false,
+        suggestion: "",
         preview: true,
     })
 }
 struct Grid<'a> {
+    suggestion: &'a str,
     lens: bool,
     preview: bool,
     id: usize,
@@ -65,6 +73,7 @@ struct Grid<'a> {
 
 #[derive(Default)]
 struct State {
+    snapshot: std::cell::RefCell<Snapshot>,
     dimensions: Option<(usize, usize, usize)>,
     metrics: Option<Metrics>,
     modifiers: keyboard::Modifiers,
@@ -74,6 +83,29 @@ struct State {
     easing: Option<(f32, Instant)>,
     preedit: Option<input_method::Preedit>,
     cursor: Option<(Point, Point, Instant)>,
+}
+
+// Only the visible rows are retained. Thumbnails never consume terminal damage.
+#[derive(Default)]
+struct Snapshot {
+    viewport: Option<(usize, i32, usize, usize)>,
+    rows: Vec<Vec<Cell>>,
+    used: Vec<usize>,
+}
+
+fn glyph_font(c: char, base: iced::Font) -> iced::Font {
+    match c as u32 {
+        0x1f000..=0x1faff => iced::Font::with_name("Noto Color Emoji"),
+        0xe000..=0xf8ff | 0xf0000..=0x10fffd => {
+            if let font::Family::Name(name) = base.family
+                && name.contains("Nerd")
+            {
+                return base;
+            }
+            iced::Font::with_name("Symbols Nerd Font Mono")
+        }
+        _ => base,
+    }
 }
 
 struct Metrics {
@@ -283,7 +315,7 @@ impl Widget<Message, Theme, Renderer> for Grid<'_> {
                         })
                     }
                     input_method::Event::Commit(s) => {
-                        self.session.write(s.as_bytes().to_vec());
+                        shell.publish(Message::Ime(self.id, s.clone()));
                         None
                     }
                     _ => None,
@@ -324,13 +356,64 @@ impl Widget<Message, Theme, Renderer> for Grid<'_> {
         let palette = self
             .config
             .palette_for(self.theme.unwrap_or(&self.config.theme.name));
-        let term = self.session.term.lock().unwrap();
+        let residual = self.residual(state);
+        let mut snapshot = state.snapshot.borrow_mut();
+        let mut term = self.session.term.lock().unwrap();
+        let columns = term.columns();
+        let lines = term.screen_lines();
+        let offset = term.grid().display_offset() as i32;
+        let first = (-offset + residual.floor() as i32).max(term.topmost_line().0);
+        let count = (lines + usize::from(residual != 0.)).min((lines as i32 - first) as usize);
+        let key = Some((self.id, first, count, columns));
+        let refresh = self.preview || snapshot.viewport != key || residual != 0.;
+        snapshot.viewport = if self.preview || residual != 0. {
+            None
+        } else {
+            key
+        };
+        snapshot.rows.resize_with(count, Vec::new);
+        snapshot.used.resize(count, 0);
+        let mut save = |i: usize, cells: &[Cell]| {
+            cells.clone_into(&mut snapshot.rows[i]);
+            snapshot.used[i] = cells
+                .iter()
+                .rposition(|c| c != &Cell::default())
+                .map_or(0, |n| n + 1);
+        };
+        // Damage iterators borrow the terminal. Gather indices before copying rows.
+        let partial = if refresh {
+            None
+        } else {
+            match term.damage() {
+                TermDamage::Full => None,
+                TermDamage::Partial(rows) => Some(rows.map(|r| r.line).collect::<Vec<_>>()),
+            }
+        };
+        if let Some(rows) = partial {
+            for i in rows {
+                save(i, &term.grid()[Line(first + i as i32)][..]);
+            }
+        } else {
+            for i in 0..count {
+                save(i, &term.grid()[Line(first + i as i32)][..]);
+            }
+        }
+        if !self.preview {
+            term.reset_damage();
+        }
         let content = term.renderable_content();
+        let (selection, caret, colors, mode) = (
+            content.selection,
+            content.cursor,
+            *content.colors,
+            content.mode,
+        );
+        drop(term);
         // A thumbnail mirrors the rendered cells without ever resizing the underlying PTY.
         let scaled;
         let m = if self.preview {
-            let ratio = (bounds.width / (term.columns() as f32 * m.width))
-                .min(bounds.height / (term.screen_lines() as f32 * m.height));
+            let ratio = (bounds.width / (columns as f32 * m.width))
+                .min(bounds.height / (lines as f32 * m.height));
             scaled = Metrics {
                 family: m.family.clone(),
                 width: m.width * ratio,
@@ -355,6 +438,11 @@ impl Widget<Message, Theme, Renderer> for Grid<'_> {
                 renderer.fill_text(
                     Text {
                         font: face,
+                        shaping: if !self.config.font.ligatures && run.is_ascii() {
+                            text::Shaping::Basic
+                        } else {
+                            text::Shaping::Advanced
+                        },
                         bounds: Size::new(clip.width + m.width, m.height + 1.),
                         ..m.format.with_content(std::mem::take(run))
                     },
@@ -375,101 +463,127 @@ impl Widget<Message, Theme, Renderer> for Grid<'_> {
                 );
             }
         };
-        let residual = self.residual(state);
-        let offset = content.display_offset as i32;
-        let first = (-offset + residual.floor() as i32).max(term.topmost_line().0);
-        let start = CellPoint::new(Line(first - 1), term.last_column());
-        let count = (term.screen_lines() + usize::from(residual != 0.)) * term.columns();
         let mut top = bounds.position();
         top.y -= residual * m.height;
-        for cell in term.grid().iter_from(start).take(count) {
-            let flags = cell.flags;
-            if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
-                continue;
-            }
-            let pos = m.point(top, cell.point, content.display_offset);
-            let width = if flags.contains(Flags::WIDE_CHAR) {
-                2. * m.width
+        for (i, row) in snapshot.rows.iter().enumerate() {
+            let used = if selection.is_some() || colors[NamedColor::Background].is_some() {
+                columns
             } else {
-                m.width
+                snapshot.used[i]
             };
-            let mut fg = color(cell.fg, content.colors, &palette);
-            let mut bg = color(cell.bg, content.colors, &palette);
-            if flags.contains(Flags::INVERSE) {
-                std::mem::swap(&mut fg, &mut bg)
+            for (j, data) in row[..used].iter().enumerate() {
+                let cell = Indexed {
+                    point: CellPoint::new(Line(first + i as i32), Column(j)),
+                    cell: data,
+                };
+                let flags = cell.flags;
+                if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                let pos = m.point(top, cell.point, offset as usize);
+                let width = if flags.contains(Flags::WIDE_CHAR) {
+                    2. * m.width
+                } else {
+                    m.width
+                };
+                let mut fg = color(cell.fg, &colors, &palette);
+                let mut bg = color(cell.bg, &colors, &palette);
+                if flags.contains(Flags::INVERSE) {
+                    std::mem::swap(&mut fg, &mut bg)
+                }
+                if flags.contains(Flags::INVERSE)
+                    || cell.bg != Ansi::Named(NamedColor::Background)
+                    || colors[NamedColor::Background].is_some()
+                {
+                    rect(renderer, pos, width, m.height, bg);
+                }
+                if selection.as_ref().is_some_and(|s| s.contains(cell.point)) {
+                    rect(
+                        renderer,
+                        pos,
+                        width,
+                        m.height,
+                        palette.accent.scale_alpha(0.4),
+                    );
+                }
+                if flags.contains(Flags::HIDDEN) {
+                    continue;
+                }
+                if flags.contains(Flags::DIM) {
+                    fg = fg.scale_alpha(0.6)
+                }
+                if flags.intersects(Flags::ALL_UNDERLINES) || cell.hyperlink().is_some() {
+                    rect(
+                        renderer,
+                        Point::new(pos.x, pos.y + m.height - 2.),
+                        width,
+                        1.,
+                        fg,
+                    );
+                }
+                if flags.contains(Flags::STRIKEOUT) {
+                    rect(
+                        renderer,
+                        Point::new(pos.x, pos.y + m.height / 2.),
+                        width,
+                        1.,
+                        fg,
+                    );
+                }
+                if cell.c == ' ' && cell.zerowidth().is_none() {
+                    continue;
+                }
+                let mut font = glyph_font(cell.c, m.format.font);
+                if flags.contains(Flags::BOLD) {
+                    font.weight = font::Weight::Bold
+                }
+                if flags.contains(Flags::ITALIC) {
+                    font.style = font::Style::Italic
+                }
+                // Batch adjacent ASCII of one style; start a fresh run at fallback glyphs.
+                let batch = cell.c.is_ascii() && cell.zerowidth().is_none();
+                let joined = run.ends_with('\u{200d}') && origin.y == pos.y;
+                if !joined && (!batch || next != Some(cell.point) || font != face || previous != fg)
+                {
+                    flush(renderer, &mut run, origin, face, previous);
+                    face = font;
+                    previous = fg;
+                    origin = pos;
+                }
+                run.push(cell.c);
+                if let Some(chars) = cell.zerowidth() {
+                    run.extend(chars)
+                }
+                next = batch.then(|| CellPoint::new(cell.point.line, cell.point.column + 1));
             }
-            if flags.contains(Flags::INVERSE)
-                || cell.bg != Ansi::Named(NamedColor::Background)
-                || content.colors[NamedColor::Background].is_some()
-            {
-                rect(renderer, pos, width, m.height, bg);
-            }
-            if content
-                .selection
-                .as_ref()
-                .is_some_and(|s| s.contains(cell.point))
-            {
-                rect(
-                    renderer,
-                    pos,
-                    width,
-                    m.height,
-                    palette.accent.scale_alpha(0.4),
-                );
-            }
-            if flags.contains(Flags::HIDDEN) {
-                continue;
-            }
-            if flags.contains(Flags::DIM) {
-                fg = fg.scale_alpha(0.6)
-            }
-            if flags.intersects(Flags::ALL_UNDERLINES) || cell.hyperlink().is_some() {
-                rect(
-                    renderer,
-                    Point::new(pos.x, pos.y + m.height - 2.),
-                    width,
-                    1.,
-                    fg,
-                );
-            }
-            if flags.contains(Flags::STRIKEOUT) {
-                rect(
-                    renderer,
-                    Point::new(pos.x, pos.y + m.height / 2.),
-                    width,
-                    1.,
-                    fg,
-                );
-            }
-            if cell.c == ' ' && cell.zerowidth().is_none() {
-                continue;
-            }
-            let mut font = m.format.font;
-            if flags.contains(Flags::BOLD) {
-                font.weight = font::Weight::Bold
-            }
-            if flags.contains(Flags::ITALIC) {
-                font.style = font::Style::Italic
-            }
-            // Batch adjacent ASCII of one style; start a fresh run at fallback glyphs.
-            let batch =
-                self.config.font.ligatures && cell.c.is_ascii() && cell.zerowidth().is_none();
-            if !batch || next != Some(cell.point) || font != face || previous != fg {
-                flush(renderer, &mut run, origin, face, previous);
-                face = font;
-                previous = fg;
-                origin = pos;
-            }
-            run.push(cell.c);
-            if let Some(chars) = cell.zerowidth() {
-                run.extend(chars)
-            }
-            next = batch.then(|| CellPoint::new(cell.point.line, cell.point.column + 1));
         }
         flush(renderer, &mut run, origin, face, previous);
         if self.focused
             && let Some((from, to, start)) = state.cursor
         {
+            if !self.suggestion.is_empty()
+                && offset == 0
+                && !mode.contains(TermMode::ALT_SCREEN)
+                && caret.shape != CursorShape::Hidden
+                && selection.is_none()
+                && let Some(row) = snapshot.rows.get((caret.point.line.0 - first) as usize)
+                && row[caret.point.column.0..].iter().all(|c| c.c == ' ')
+            {
+                renderer.fill_text(
+                    Text {
+                        bounds: Size::new(clip.width, m.height + 1.),
+                        ..m.format.with_content(
+                            self.suggestion
+                                .chars()
+                                .take(columns - caret.point.column.0)
+                                .collect(),
+                        )
+                    },
+                    m.point(top, caret.point, 0),
+                    palette.foreground.scale_alpha(0.45),
+                    clip,
+                );
+            }
             let t = start.elapsed().as_secs_f32();
             let mut pos = to;
             let mut alpha = 1.;
@@ -485,9 +599,8 @@ impl Widget<Message, Theme, Renderer> for Grid<'_> {
                     }
                 }
             }
-            let tint =
-                color(Ansi::Named(NamedColor::Cursor), content.colors, &palette).scale_alpha(alpha);
-            let shape = match content.cursor.shape {
+            let tint = color(Ansi::Named(NamedColor::Cursor), &colors, &palette).scale_alpha(alpha);
+            let shape = match caret.shape {
                 CursorShape::Beam => "bar",
                 CursorShape::Underline => "underline",
                 _ => &self.config.cursor.style,
@@ -508,16 +621,16 @@ impl Widget<Message, Theme, Renderer> for Grid<'_> {
         if self.lens
             && let Some(at) = cursor.position_in(bounds)
         {
-            let row = ((at.y / m.height + residual) as usize).min(term.screen_lines() - 1);
+            let row = ((at.y / m.height + residual) as usize).min(lines - 1);
             let line = Line(row as i32 - offset);
             let width = m.width * 2.;
-            let n = (((bounds.width - 20.).min(510.) / width) as usize).min(term.columns());
+            let n = (((bounds.width - 20.).min(510.) / width) as usize).min(columns);
             if n == 0 || bounds.height < m.height * 2. + 14. {
                 return;
             }
             let start = ((at.x / m.width) as usize)
                 .saturating_sub(n / 2)
-                .min(term.columns() - n);
+                .min(columns - n);
             let w = width * n as f32 + 18.;
             let h = m.height * 2. + 12.;
             let x = bounds.x + (at.x - w / 2.).clamp(0., bounds.width - w);
@@ -542,7 +655,10 @@ impl Widget<Message, Theme, Renderer> for Grid<'_> {
                 palette.background,
             );
             for i in 0..n {
-                let cell = &term.grid()[CellPoint::new(line, Column(start + i))];
+                let Some(row) = snapshot.rows.get((line.0 - first) as usize) else {
+                    break;
+                };
+                let cell = &row[start + i];
                 if cell
                     .flags
                     .intersects(Flags::HIDDEN | Flags::WIDE_CHAR_SPACER)
@@ -555,13 +671,14 @@ impl Widget<Message, Theme, Renderer> for Grid<'_> {
                 }
                 renderer.fill_text(
                     Text {
+                        font: glyph_font(cell.c, m.format.font),
                         size: Pixels(m.format.size.0 * 2.),
                         bounds: lens.size(),
                         line_height: text::LineHeight::Absolute(Pixels(m.height * 2.)),
                         ..m.format.with_content(glyph)
                     },
                     Point::new(x + 9. + i as f32 * width, y + 6.),
-                    color(cell.fg, content.colors, &palette),
+                    color(cell.fg, &colors, &palette),
                     lens,
                 );
             }
@@ -648,6 +765,35 @@ impl Grid<'_> {
                             return;
                         }
                     }
+                    if mods.control() {
+                        let row = &term.grid()[cell.line];
+                        let delimiter = |c: &Cell| {
+                            c.c.is_whitespace() && !c.flags.contains(Flags::WIDE_CHAR_SPACER)
+                                || c.flags.contains(Flags::HIDDEN)
+                                || matches!(
+                                    c.c,
+                                    '"' | '\'' | '`' | '<' | '>' | '(' | ')' | '[' | ']'
+                                )
+                        };
+                        let begin = row[..Column(col)]
+                            .iter()
+                            .rposition(delimiter)
+                            .map_or(0, |p| p + 1);
+                        let token: String = row[Column(begin)..]
+                            .iter()
+                            .take_while(|c| !delimiter(c))
+                            .filter(|c| !c.flags.contains(Flags::WIDE_CHAR_SPACER))
+                            .flat_map(|c| {
+                                std::iter::once(c.c)
+                                    .chain(c.zerowidth().unwrap_or_default().iter().copied())
+                            })
+                            .collect();
+                        drop(term);
+                        let cwd = self.session.cwd();
+                        state.held = None;
+                        std::thread::spawn(move || open_path(&token, cwd));
+                        return;
+                    }
                     let click = mouse::Click::new(pos, button, state.click);
                     state.click = Some(click);
                     let kind = match click.kind() {
@@ -658,7 +804,7 @@ impl Grid<'_> {
                     };
                     term.selection = Some(Selection::new(kind, cell, side));
                 } else if button == Button::Middle {
-                    shell.publish(Message::Paste(self.id))
+                    shell.publish(Message::Primary(self.id))
                 }
             }
             E::ButtonReleased(_) => {
@@ -668,7 +814,6 @@ impl Grid<'_> {
                 if reporting {
                     report(code, true)
                 } else if code == 0
-                    && self.config.copy_on_select
                     && let Some(s) = term.selection_to_string()
                     && !s.is_empty()
                 {
@@ -722,4 +867,86 @@ impl Grid<'_> {
         shell.request_redraw();
         shell.capture_event();
     }
+}
+
+// Keep path resolution and editor startup off the renderer. Terminal output is
+// never evaluated by a shell or passed as an option to a desktop file opener.
+fn open_path(token: &str, cwd: Option<String>) {
+    use std::{
+        path::{Path, PathBuf},
+        process::{Command, Stdio},
+    };
+    let token = token.trim_end_matches([',', ':', ';']);
+    if token.is_empty() || token.contains(char::is_control) {
+        return;
+    }
+    if token.starts_with("https://") || token.starts_with("http://") {
+        let _ = open::that(token);
+        return;
+    }
+    let mut parts = token.split(':');
+    let name = parts.next().unwrap_or_default();
+    let line = parts.next().and_then(|n| n.parse::<u32>().ok());
+    let column = parts
+        .next()
+        .and_then(|n| n.parse::<u32>().ok())
+        .unwrap_or(1);
+    let path = if let Some(relative) = name.strip_prefix("~/") {
+        let Some(home) = std::env::var_os("HOME") else {
+            return;
+        };
+        PathBuf::from(home).join(relative)
+    } else if Path::new(name).is_absolute() {
+        PathBuf::from(name)
+    } else {
+        let Some(dir) = cwd else { return };
+        PathBuf::from(dir).join(name)
+    };
+    let Ok(path) = path.canonicalize() else {
+        return;
+    };
+    if !path.is_file() {
+        return;
+    }
+    let preferred = ["VISUAL", "EDITOR"]
+        .into_iter()
+        .filter_map(|key| std::env::var(key).ok());
+    for editor in preferred
+        .chain(["code", "kate", "gedit", "gnome-text-editor", "mousepad"].map(String::from))
+    {
+        let mut words = editor.split_whitespace();
+        let Some(binary) = words.next() else { continue };
+        let name = Path::new(binary)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        let mut command = Command::new(binary);
+        command.args(words).stdin(Stdio::null());
+        match (name, line) {
+            ("vi" | "vim" | "nano" | "nvim" | "hx" | "micro", _) => continue,
+            ("code" | "code-insiders" | "codium" | "cursor", Some(n)) => {
+                command
+                    .arg("--goto")
+                    .arg(format!("{}:{n}:{column}", path.display()));
+            }
+            ("kate", Some(n)) => {
+                command
+                    .arg("--line")
+                    .arg(n.to_string())
+                    .arg("--column")
+                    .arg(column.to_string())
+                    .arg(&path);
+            }
+            ("gedit" | "gvim" | "emacs", Some(n)) => {
+                command.arg(format!("+{n}")).arg(&path);
+            }
+            _ => {
+                command.arg(&path);
+            }
+        }
+        if command.status().is_ok_and(|status| status.success()) {
+            return;
+        }
+    }
+    eprintln!("Glass: set VISUAL to a graphical text editor to open file paths");
 }

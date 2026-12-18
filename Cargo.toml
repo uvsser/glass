@@ -1,10 +1,10 @@
 [package]
 name = "glass"
-version = "0.2.1"
+version = "0.5.0"
 edition = "2024"
 
 [dependencies]
-iced = { version="0.14", features=["tokio","advanced","svg"] }
+iced = { version="0.14", features=["tokio","advanced","svg","image-without-codecs"] }
 alacritty_terminal = "0.25.1"
 portable-pty = "0.9"
 serde = {version="1",features=["derive"]}
@@ -15,6 +15,8 @@ open = "5"
 async-channel = "2"
 resvg = "0.45"
 fontdb = "0.23"
+image = {version="0.25",default-features=false,features=["png","jpeg","webp"]}
+regex = "1"
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 
 [profile.dev]

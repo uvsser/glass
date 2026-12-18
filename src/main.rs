@@ -1,4 +1,11 @@
 mod config;
+mod custom;
+mod desktop;
+mod history;
+mod productivity;
+mod quick;
+mod workspace;
+use desktop::Desktop;
 mod controls;
 mod core;
 mod fonts;
@@ -47,25 +54,13 @@ fn main() -> iced::Result {
         }
         return Ok(());
     }
+    if quick::toggle_existing() {
+        return Ok(());
+    }
     fonts::init();
-    let cfg = Config::load().unwrap_or_default();
-    iced::application(App::boot, App::update, App::view)
-        .title(|a: &App| format!("{} — Glass", a.tab_title(&a.tabs[a.index])))
-        .window(window::Settings {
-            icon: controls::window_icon(),
-            transparent: true,
-            resizable: true,
-            blur: cfg.window.blur > 0.,
-            decorations: cfg.window.decorations == "native",
-            size: Size::new(960., 620.),
-            min_size: Some(Size::new(400., 280.)),
-            platform_specific: window::settings::PlatformSpecific {
-                application_id: "glass".into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        })
-        .theme(|_: &App| {
+    iced::daemon(Desktop::boot, Desktop::update, Desktop::view)
+        .title(|d: &Desktop, id| d.title(id))
+        .theme(|_: &Desktop, _| {
             iced::Theme::custom(
                 "Glass",
                 iced::theme::Palette {
@@ -79,10 +74,11 @@ fn main() -> iced::Result {
             background_color: Color::TRANSPARENT,
             text_color: Color::WHITE,
         })
-        .subscription(App::subscriptions)
+        .subscription(Desktop::subscriptions)
         .run()
 }
 struct Tab {
+    broadcast: bool,
     id: usize,
     pinned: bool,
     name: Option<String>,
@@ -90,6 +86,7 @@ struct Tab {
     focus: usize,
 }
 struct Shell {
+    info: productivity::Info,
     session: Session,
     title: String,
     name: String,
@@ -97,6 +94,8 @@ struct Shell {
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Panel {
+    Tools,
+    Confirm,
     Settings,
     Search,
     Palette,
@@ -143,11 +142,22 @@ impl FileAction {
 }
 #[derive(Debug, Clone)]
 enum Message {
+    Custom(custom::Msg),
+    Util(productivity::Msg),
+    Tick,
+    Exited(usize),
+    Detach(usize),
+    Begin(usize),
+    Move(iced::Point),
+    Release,
+    Dark(bool),
     Wake,
     Resize(usize, usize, usize),
     Focus(usize),
     Copy(String),
     Paste(usize),
+    Primary(usize),
+    Ime(usize, String),
     Pasted(usize, Option<String>),
     Key(Key, keyboard::Modifiers, Option<String>),
     Active(bool),
@@ -186,6 +196,11 @@ enum Message {
     Frame,
 }
 struct App {
+    window: window::Id,
+    workspace: workspace::Workspace,
+    custom: custom::Custom,
+    util: productivity::Tools,
+    drag: Option<usize>,
     size: Size,
     panel_ratio: Option<Size>,
     resizing: bool,
@@ -229,15 +244,17 @@ fn chord(key: &Key, m: keyboard::Modifiers) -> String {
         _ => String::new(),
     }
 }
-fn window_task(f: impl Fn(window::Id) -> Task<Message> + Send + 'static) -> Task<Message> {
-    window::oldest().and_then(f)
-}
 impl App {
-    fn boot() -> Self {
+    fn empty(window: window::Id) -> Self {
         let loaded = Config::load();
         let error = loaded.as_ref().err().cloned();
         let cfg = loaded.unwrap_or_default();
-        let mut app = Self {
+        Self {
+            window,
+            workspace: Default::default(),
+            custom: Default::default(),
+            util: Default::default(),
+            drag: None,
             size: Size::new(960., 620.),
             panel_ratio: None,
             resizing: false,
@@ -262,8 +279,14 @@ impl App {
             progress: 0.,
             focused: true,
             last_alert: None,
-        };
-        app.spawn(None, None);
+        }
+    }
+    fn boot(window: window::Id) -> Self {
+        let mut app = Self::empty(window);
+        app.restore_workspace();
+        if app.tabs.is_empty() {
+            app.spawn(None, None);
+        }
         if app.tabs.is_empty() {
             app.cfg = Config::default();
             app.spawn(None, None);
@@ -273,61 +296,6 @@ impl App {
             std::process::exit(1)
         }
         app
-    }
-    fn subscriptions(&self) -> Subscription<Message> {
-        let mut subs = vec![
-            Subscription::run(|| SIGNAL.1.clone()).map(|_| Message::Wake),
-            iced::event::listen_with(|event, status, _| match event {
-                iced::Event::Keyboard(keyboard::Event::KeyPressed {
-                    key,
-                    modified_key,
-                    location,
-                    modifiers,
-                    text,
-                    ..
-                }) if status == iced::event::Status::Ignored
-                    || key == Key::Named(Named::Escape) =>
-                {
-                    // The unmodified key strips Num Lock and turns KP_1 into End.
-                    let key = if location == keyboard::Location::Numpad {
-                        modified_key
-                    } else {
-                        key
-                    };
-                    Some(Message::Key(key, modifiers, text.map(|s| s.to_string())))
-                }
-                iced::Event::Window(window::Event::FileDropped(path)) => {
-                    Some(Message::Dropped(path))
-                }
-                iced::Event::Window(window::Event::Resized(size)) => {
-                    Some(Message::WindowSize(size))
-                }
-                iced::Event::Window(window::Event::Focused) => Some(Message::Active(true)),
-                iced::Event::Window(window::Event::Unfocused) => Some(Message::Active(false)),
-                _ => None,
-            }),
-        ];
-        if self.resizing {
-            subs.push(iced::event::listen_with(|e, _, _| match e {
-                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
-                    Some(Message::ResizeTo(position))
-                }
-                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
-                    iced::mouse::Button::Left,
-                )) => Some(Message::ResizeSettings(false)),
-                _ => None,
-            }));
-        }
-        if self.pending.is_some() {
-            subs.push(
-                iced::time::every(std::time::Duration::from_millis(100))
-                    .map(|_| Message::SavePreview),
-            );
-        }
-        if self.progress < 1. || self.tab_slide.is_some() {
-            subs.push(window::frames().map(|_| Message::Frame))
-        }
-        Subscription::batch(subs)
     }
     fn slide_progress(&self, start: Instant) -> f32 {
         (start.elapsed().as_secs_f32() / (self.cfg.motion.spring * 0.5).clamp(0.08, 0.32)).min(1.)
@@ -375,13 +343,19 @@ impl App {
         {
             p.cwd = path
         }
-        match Session::new(&p, self.cfg.scrollback.lines, self.cfg.osc52) {
+        match Session::new(
+            &p,
+            self.cfg.scrollback.lines,
+            self.cfg.osc52,
+            self.cfg.scrollback.memory_mb,
+        ) {
             Ok(session) => {
                 let id = self.next;
                 self.next += 1;
                 self.shells.insert(
                     id,
                     Shell {
+                        info: Default::default(),
                         session,
                         title: p.name.clone(),
                         name: p.name,
@@ -390,12 +364,14 @@ impl App {
                 );
                 if let Some(axis) = axis {
                     let tab = &mut self.tabs[self.index];
+                    tab.panes.restore();
                     let pane = *tab.panes.iter().find(|(_, i)| **i == tab.focus).unwrap().0;
                     tab.panes.split(axis, pane, id);
                     tab.focus = id;
                 } else {
                     self.index = self.tabs.len();
                     self.tabs.push(Tab {
+                        broadcast: false,
                         id,
                         pinned: false,
                         name: None,
@@ -413,16 +389,22 @@ impl App {
             return Task::none();
         }
         if self.shells.len() == 1 {
-            return iced::exit();
+            self.save_workspace();
+            return window::close(self.window);
         }
         for (index, t) in self.tabs.iter_mut().enumerate() {
             let pane = t.panes.iter().find(|(_, i)| **i == id).map(|(p, _)| *p);
             if let Some(p) = pane {
+                t.panes.restore();
                 if let Some((_, other)) = t.panes.close(p) {
+                    if t.panes.len() == 1 {
+                        t.broadcast = false;
+                    }
                     if t.focus == id {
                         t.focus = *t.panes.get(other).unwrap()
                     }
                 } else {
+                    self.util.closed = Some((index, Instant::now()));
                     self.tabs.remove(index);
                     if index < self.index || self.index >= self.tabs.len() {
                         self.index -= 1
@@ -445,10 +427,13 @@ impl App {
         self.pending = None;
         if self.cfg.scrollback != cfg.scrollback || self.cfg.osc52 != cfg.osc52 {
             for shell in self.shells.values() {
-                shell.session.configure(cfg.scrollback.lines, cfg.osc52);
+                shell
+                    .session
+                    .configure(cfg.scrollback.lines, cfg.osc52, cfg.scrollback.memory_mb);
             }
         }
         self.cfg = cfg;
+        self.refresh_hint();
         self.error = None;
     }
 
@@ -470,7 +455,16 @@ impl App {
             if !s.session.dirty() {
                 continue;
             }
-            if s.session.command_finished()
+            let finished = s.session.command_finished();
+            if finished {
+                s.info.since = None;
+                s.info.status = if s.session.exit_status().is_some_and(|code| code != 0) {
+                    "× "
+                } else {
+                    "✓ "
+                };
+            }
+            if finished
                 && (!self.focused || active != id)
                 && self.last_alert.is_none_or(|t| t.elapsed().as_secs() >= 1)
             {
@@ -486,7 +480,7 @@ impl App {
                 match event {
                     TerminalEvent::Title(title) => s.title = title,
                     TerminalEvent::ResetTitle => s.title = s.name.clone(),
-                    TerminalEvent::Exit => tasks.push(Task::done(Message::Close(id))),
+                    TerminalEvent::Exit => tasks.push(Task::done(Message::Exited(id))),
                     TerminalEvent::ClipboardStore(_, t) if self.cfg.osc52 => {
                         tasks.push(clipboard::write(t))
                     }
@@ -504,12 +498,10 @@ impl App {
                                 .status();
                         });
                         s.title = format!("• {}", s.name);
-                        tasks.push(window_task(|id| {
-                            window::request_user_attention(
-                                id,
-                                Some(window::UserAttention::Informational),
-                            )
-                        }));
+                        tasks.push(window::request_user_attention(
+                            self.window,
+                            Some(window::UserAttention::Informational),
+                        ));
                     }
                     TerminalEvent::ColorRequest(i, f) => {
                         let pal = self
@@ -528,13 +520,16 @@ impl App {
                 }
             }
         }
+        if self.shells[&active].info.since.is_none() {
+            self.refresh_hint();
+        }
         Task::batch(tasks)
     }
     fn search(&mut self) {
         if self.query.is_empty() {
             return;
         }
-        let result = RegexSearch::new(&self.query).ok().and_then(|mut re| {
+        let result = RegexSearch::new(&self.pattern()).ok().and_then(|mut re| {
             let mut t = self.active().session.term.lock().unwrap();
             let start = t
                 .selection
@@ -552,6 +547,9 @@ impl App {
         self.error = result
             .is_none()
             .then(|| "No matching text or invalid regular expression".into());
+    }
+    fn window_task(&self, f: impl FnOnce(window::Id) -> Task<Message>) -> Task<Message> {
+        f(self.window)
     }
     fn action(&mut self, name: &str) -> Task<Message> {
         match name {
@@ -575,7 +573,7 @@ impl App {
                 }
             }
             "fullscreen" => {
-                return window_task(|id| {
+                return self.window_task(|id| {
                     window::mode(id)
                         .map(|mode| Message::Fullscreen(mode != window::Mode::Fullscreen))
                 });
@@ -593,9 +591,10 @@ impl App {
             "reset_zoom" => return self.handle(Message::Zoom(0)),
             "split_right" => self.spawn(Some(Axis::Vertical), None),
             "split_down" => self.spawn(Some(Axis::Horizontal), None),
-            "close_tab" => return self.close(self.pane_id()),
+            "close_tab" => return self.handle(Message::Close(self.pane_id())),
             "next_pane" => {
                 let tab = &mut self.tabs[self.index];
+                tab.panes.restore();
                 let mut ids: Vec<_> = tab.panes.iter().map(|(_, id)| *id).collect();
                 ids.sort_unstable();
                 tab.focus = ids
@@ -629,7 +628,7 @@ impl App {
             "quake" => {
                 self.quake = !self.quake;
                 let on = self.quake;
-                return window_task(move |id| {
+                return self.window_task(move |id| {
                     Task::batch([
                         window::set_level(
                             id,
@@ -644,7 +643,7 @@ impl App {
                     ])
                 });
             }
-            _ => {}
+            _ => return self.utility(name),
         }
         Task::none()
     }
@@ -653,6 +652,9 @@ impl App {
         let before = self.pane_id();
         let was = self.terminal_focused();
         let task = self.handle(msg);
+        if before != self.pane_id() {
+            self.refresh_hint()
+        }
         if old_index != self.index && !self.cfg.motion.reduce {
             self.tab_slide = Some((old_index, Instant::now()));
         }
@@ -670,16 +672,39 @@ impl App {
                 self.active().session.focus(true)
             }
         }
-        task
+        Task::batch([task, self.sync_wallpaper()])
     }
     fn handle(&mut self, msg: Message) -> Task<Message> {
         use Message::*;
         match msg {
+            Custom(m) => return self.custom_update(m),
+            Util(m) => return self.tools_update(m),
+            Tick => return self.tick(),
+            Dark(on) => self.system_theme(on),
+            Exited(id) => return self.close(id),
+            Detach(_) => {}
+            Begin(i) => {
+                self.drag = self.tabs.get(i).map(|t| t.id);
+                return self.handle(Tab(i));
+            }
+            Move(pos) if self.resizing => return self.handle(ResizeTo(pos)),
+            Move(pos) => self.drag_tab(pos),
+            Release => {
+                self.resizing = false;
+                if let Some(id) = self.drag.take()
+                    && self.util.detach
+                {
+                    self.util.detach = false;
+                    return Task::done(Detach(id));
+                }
+            }
             Wake => return self.pump(),
             Active(on) => {
                 self.focused = on;
                 if !on {
                     self.resizing = false;
+                    self.drag = None;
+                    self.util.detach = false;
                 }
             }
             ResizeSettings(on) => self.resizing = on,
@@ -712,6 +737,7 @@ impl App {
                 }
             }
             Frame => {
+                self.animate();
                 if self
                     .tab_slide
                     .is_some_and(|(_, start)| self.slide_progress(start) >= 1.)
@@ -735,11 +761,35 @@ impl App {
                     self.tabs[self.index].focus = id
                 }
             }
-            Copy(t) => return clipboard::write(t),
+            Copy(t) if self.cfg.copy_on_select => {
+                return Task::batch([clipboard::write_primary(t.clone()), clipboard::write(t)]);
+            }
+            Copy(t) => return clipboard::write_primary(t),
+            Ime(id, text) => {
+                if self.shells.contains_key(&id) {
+                    for p in self.targets(id) {
+                        self.shells[&p].session.write(text.as_bytes().to_vec())
+                    }
+                }
+            }
+            Primary(id) => {
+                return clipboard::read_primary().map(move |t| {
+                    if t.is_some() {
+                        Pasted(id, t)
+                    } else {
+                        Paste(id)
+                    }
+                });
+            }
             Paste(id) => return clipboard::read().map(move |t| Pasted(id, t)),
             Pasted(id, Some(t)) => {
-                if let Some(s) = self.shells.get(&id) {
-                    s.session.paste(&t)
+                if self.shells.contains_key(&id) {
+                    if t.contains(['\r', '\n']) {
+                        self.util.paste = Some((id, t));
+                        self.panel = Some(crate::Panel::Confirm)
+                    } else {
+                        self.send_paste(id, &t)
+                    }
                 }
             }
             Pasted(_, None) => {}
@@ -751,6 +801,21 @@ impl App {
                 if k == N(Named::Escape) && self.lens {
                     self.lens = false;
                     return Task::none();
+                }
+                if self.util.zen && k == N(Named::Escape) && self.panel.is_none() {
+                    self.util.zen = false;
+                    return Task::none();
+                }
+                if k == N(Named::Tab)
+                    && self.panel.is_some()
+                    && !matches!(self.panel, Some(crate::Panel::Menu))
+                    && self.bind.is_none()
+                {
+                    return if m.shift() {
+                        operation::focus_previous()
+                    } else {
+                        operation::focus_next()
+                    };
                 }
                 let shortcut = match chord(&k, m).as_str() {
                     "ctrl+=" | "ctrl+shift+=" | "ctrl+shift++" => "ctrl++".to_owned(),
@@ -822,7 +887,7 @@ impl App {
                         term.selection = None;
                         term.scroll_display(Scroll::Bottom);
                         drop(term);
-                        session.write(data)
+                        self.send_key(data, &k, m)
                     }
                 }
             }
@@ -854,17 +919,17 @@ impl App {
                     .find(|t| t.panes.iter().any(|(_, p)| *p == id))
                 {
                     let ids: Vec<_> = tab.panes.iter().map(|(_, p)| *p).collect();
-                    return Task::batch(ids.into_iter().map(|p| self.close(p)));
+                    return self.request_close(ids, false);
                 }
             }
-            Close(id) => return self.close(id),
-            Split(e) => self.tabs[self.index].panes.resize(e.split, e.ratio),
-            Drag => return window_task(window::drag),
-            Grip(dir) => return window_task(move |id| window::drag_resize(id, dir)),
+            Close(id) => return self.request_close(vec![id], false),
+            Split(e) => self.resize_split(e),
+            Drag => return self.window_task(window::drag),
+            Grip(dir) => return self.window_task(move |id| window::drag_resize(id, dir)),
             WindowSize(size) => self.size = size,
             Fullscreen(on) => {
                 self.fullscreen = on;
-                return window_task(move |id| {
+                return self.window_task(move |id| {
                     window::set_mode(
                         id,
                         if on {
@@ -875,12 +940,15 @@ impl App {
                     )
                 });
             }
-            Minimize => return window_task(|id| window::minimize(id, true)),
-            Maximize => return window_task(window::toggle_maximize),
-            Quit => return iced::exit(),
+            Minimize => return self.window_task(|id| window::minimize(id, true)),
+            Maximize => return self.window_task(window::toggle_maximize),
+            Quit => return self.request_close(self.shells.keys().copied().collect(), true),
             Panel(p) => {
                 self.resizing = false;
                 self.commit_preview();
+                if p != Some(crate::Panel::Confirm) {
+                    self.util.paste = None;
+                }
                 self.panel = p;
                 self.query.clear();
                 self.bind = None;
@@ -946,7 +1014,7 @@ impl App {
             }
             Theme(name) => {
                 let mut cfg = self.cfg.clone();
-                cfg.theme.name = name;
+                cfg.select_theme(name);
                 return self.handle(Change(Box::new(cfg)));
             }
             Dropped(path) => {
@@ -956,12 +1024,22 @@ impl App {
                         .and_then(|s| s.to_str())
                         .unwrap_or("")
                         .to_ascii_lowercase();
+                    if self.page == 0 && matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") {
+                        return self
+                            .custom_update(custom::Msg::Path(Some(path.display().to_string())));
+                    }
                     let action = match (self.page, ext.as_str()) {
                         (1, "ttf" | "otf" | "ttc") => FileAction::ImportFont,
                         (2, "toml") => FileAction::ImportTheme,
                         _ => return Task::none(),
                     };
                     return self.handle(Chosen(action, Some(path)));
+                }
+                if self.panel.is_none()
+                    && let Some(p) = path.to_str()
+                    && !p.chars().any(char::is_control)
+                {
+                    self.send_paste(self.pane_id(), &productivity::quote(p));
                 }
             }
             Choose(action) => return Task::perform(action.choose(), |msg| msg),
@@ -973,7 +1051,7 @@ impl App {
                         fonts::import(&path).map(|name| cfg.font.family = name)
                     }
                     FileAction::ImportTheme => {
-                        cfg.import_theme(&path).map(|name| cfg.theme.name = name)
+                        cfg.import_theme(&path).map(|name| cfg.select_theme(name))
                     }
                     FileAction::ExportTheme => {
                         self.error = cfg.export_theme(&path).err();

@@ -1,4 +1,5 @@
 use super::*;
+use crate::custom::Msg;
 use iced::{
     Font, font,
     widget::{column, row, stack},
@@ -245,6 +246,7 @@ impl App {
                             format!("{:.0}%", 100. * c.window.opacity),
                             |cfg, v| cfg.window.opacity = v
                         ),
+                        toggle!("More opaque when focused", window.adaptive),
                         range(
                             "Padding",
                             c.window.padding,
@@ -282,6 +284,69 @@ impl App {
                     ]
                     .spacing(14),
                 ));
+                let w = &c.window;
+                let mut bg = column![
+                    row![
+                        text("Wallpaper").size(15).width(Fill),
+                        chip("Choose…", Custom(Msg::Choose), true, BLUE)
+                    ]
+                    .align_y(Center)
+                ]
+                .spacing(12);
+                if !w.wallpaper.is_empty() {
+                    let name = std::path::Path::new(&w.wallpaper)
+                        .file_name()
+                        .and_then(|v| v.to_str())
+                        .unwrap_or(&w.wallpaper);
+                    bg = bg
+                        .push(
+                            row![
+                                text(name).size(13).color(MUTED).width(Fill),
+                                chip(
+                                    "Remove",
+                                    Custom(Msg::Path(Some(String::new()))),
+                                    false,
+                                    BLUE
+                                )
+                            ]
+                            .align_y(Center),
+                        )
+                        .push(
+                            row![
+                                text("Position").size(15).width(Fill),
+                                pick_list(
+                                    ["Cover", "Fit", "Stretch", "Center"],
+                                    Some(match w.wallpaper_fit.as_str() {
+                                        "fit" => "Fit",
+                                        "stretch" => "Stretch",
+                                        "center" => "Center",
+                                        _ => "Cover",
+                                    }),
+                                    move |choice| edit(c, |cfg| cfg.window.wallpaper_fit =
+                                        choice.to_lowercase())
+                                )
+                                .text_size(14)
+                            ]
+                            .align_y(Center),
+                        )
+                        .push(range(
+                            "Image opacity",
+                            w.wallpaper_opacity,
+                            0.0..=1.0,
+                            0.01,
+                            format!("{:.0}%", w.wallpaper_opacity * 100.),
+                            |c, v| c.window.wallpaper_opacity = v,
+                        ))
+                        .push(range(
+                            "Image blur",
+                            w.wallpaper_blur,
+                            0.0..=60.0,
+                            1.0,
+                            format!("{} px", w.wallpaper_blur),
+                            |c, v| c.window.wallpaper_blur = v,
+                        ));
+                }
+                fields = fields.push(group(bg));
             }
             1 => {
                 let names = fonts::names();
@@ -419,6 +484,73 @@ impl App {
                     ]
                     .spacing(8),
                 );
+                fields = fields.push(group(
+                    column![
+                        switch("Follow desktop appearance", c.theme.automatic, move |on| {
+                            edit(c, |cfg| {
+                                cfg.theme.automatic = on;
+                                if on {
+                                    cfg.theme.colors.clear();
+                                    if cfg.theme.name == "daylight" {
+                                        cfg.theme.name = "aurora".into()
+                                    }
+                                }
+                            })
+                        }),
+                        text("Use Daylight in light mode and the selected theme in dark mode.")
+                            .size(13)
+                            .color(MUTED)
+                    ]
+                    .spacing(8),
+                ));
+                let names: Vec<String> = ["Text", "Background", "Accent"]
+                    .into_iter()
+                    .map(String::from)
+                    .chain((0..16).map(|i| format!("ANSI {i}")))
+                    .collect();
+                let index = self.custom.slot;
+                let selected = names[index].clone();
+                let color = *c.palette().slot(index);
+                let hex = crate::custom::hex(color);
+                let mut editor = column![
+                    row![
+                        text("Edit colors").size(15).width(Fill),
+                        chip("Reset", Theme(c.theme.name.clone()), false, BLUE)
+                    ]
+                    .align_y(Center),
+                    row![
+                        pick_list(names.clone(), Some(selected), move |name| Custom(
+                            Msg::Slot(names.iter().position(|n| n == &name).unwrap_or(0))
+                        ))
+                        .text_size(13)
+                        .width(Fill),
+                        container(space().width(24).height(24)).style(move |_| surface(color, 6.)),
+                        text_input("#RRGGBB", self.custom.hex.as_deref().unwrap_or(&hex))
+                            .width(88)
+                            .size(14)
+                            .on_input(|s| Custom(Msg::Hex(s)))
+                    ]
+                    .align_y(Center)
+                    .spacing(6)
+                ]
+                .spacing(9);
+                let rgb = color.into_rgba8();
+                for (i, label) in ["R", "G", "B"].into_iter().enumerate() {
+                    editor = editor.push(
+                        row![
+                            text(label).size(13).width(16),
+                            slider(0..=255, rgb[i], move |v| Custom(Msg::Channel(i, v)))
+                                .on_release(CommitPreview),
+                            text(rgb[i].to_string()).size(13).width(28)
+                        ]
+                        .align_y(Center)
+                        .spacing(8),
+                    );
+                }
+                if self.custom.hex.is_some() {
+                    editor = editor.push(text("Enter six hex digits.").size(12).color(MUTED));
+                }
+                fields = fields.push(group(editor));
                 let mut cards = iced::widget::Grid::new()
                     .columns(((width / 184.) as usize).max(1))
                     .spacing(9)
@@ -467,10 +599,29 @@ impl App {
             6 => {
                 fields = fields.push(group(
                     column![
+                        toggle!("Restore session on startup", restore_session),
+                        toggle!("Suggest commands from shell history", suggestions),
+                        toggle!("Show Git branch and changes", git_status),
                         toggle!("Copy on select", copy_on_select),
                         toggle!("Allow OSC 52 clipboard writes", osc52)
                     ]
                     .spacing(15),
+                ));
+                let mut budgets = vec![8, 16, 32, 64, 128, 256, 512, 1024];
+                if !budgets.contains(&c.scrollback.memory_mb) {
+                    budgets.push(c.scrollback.memory_mb);
+                    budgets.sort_unstable()
+                }
+                fields = fields.push(group(
+                    row![
+                        text("Scrollback per pane (MiB)").size(15).width(Fill),
+                        pick_list(budgets, Some(c.scrollback.memory_mb), move |n| edit(
+                            c,
+                            |cfg| cfg.scrollback.memory_mb = n
+                        ))
+                        .text_size(14)
+                    ]
+                    .align_y(Center),
                 ));
                 let mut choices = vec![0, 1000, 5000, 10000, 25000, 50000, 100000];
                 if !choices.contains(&c.scrollback.lines) {

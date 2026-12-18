@@ -47,21 +47,43 @@ $env.config.hooks.pre_prompt = ($env.config.hooks.pre_prompt | append {||
 #[derive(Default)]
 pub struct PromptScanner {
     matched: usize,
+    suffix: Vec<u8>,
+    pending_status: Option<i32>,
+    pub status: Option<i32>,
 }
+
 impl PromptScanner {
     pub fn next(&mut self, bytes: &[u8]) -> Option<usize> {
-        const MARK: &[u8] = b"\x1b]133;A";
+        const PREFIX: &[u8] = b"\x1b]133;";
         if self.matched == 0 && !bytes.contains(&27) {
             return None;
         }
         for (i, &b) in bytes.iter().enumerate() {
-            if self.matched == MARK.len() && (b == 7 || b == b';')
-                || self.matched == MARK.len() + 1 && b == b'\\'
-            {
-                self.matched = 0;
-                return Some(i + 1);
-            }
-            if MARK.get(self.matched) == Some(&b) || (self.matched == MARK.len() && b == 27) {
+            if self.matched == PREFIX.len() && matches!(b, 7 | 27) {
+                self.matched = usize::from(b == 27);
+                let mark = self.suffix.split(|&b| b == b';').next();
+                if mark == Some(b"D") {
+                    self.pending_status = self
+                        .suffix
+                        .split(|&b| b == b';')
+                        .nth(1)
+                        .and_then(|s| std::str::from_utf8(s).ok())
+                        .and_then(|v| v.parse().ok());
+                }
+                let prompt = mark == Some(b"A");
+                self.suffix.clear();
+                if prompt {
+                    self.status = self.pending_status.take();
+                    return Some(i + 1);
+                }
+            } else if self.matched == PREFIX.len() {
+                if self.suffix.len() < 128 {
+                    self.suffix.push(b);
+                } else {
+                    self.suffix.clear();
+                    self.matched = 0;
+                }
+            } else if PREFIX.get(self.matched) == Some(&b) {
                 self.matched += 1;
             } else {
                 self.matched = usize::from(b == 27);
