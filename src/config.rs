@@ -28,6 +28,7 @@ section!(Window {
 section!(Font {
     family: String = "Geist Mono".into(),
     size: f32 = 13.5,
+    line_height: f32 = 1.4,
     ligatures: bool = true
 });
 section!(Cursor {
@@ -97,6 +98,15 @@ fn shells() -> &'static [Profile] {
 
 fn shortcuts() -> BTreeMap<String, String> {
     [
+        ("new_window", "ctrl+shift+n"),
+        ("show_open_tabs", "ctrl+shift+a"),
+        ("fullscreen", "f11"),
+        ("magnifier", "ctrl+shift+m"),
+        ("zoom_in", "ctrl++"),
+        ("zoom_out", "ctrl+-"),
+        ("reset_zoom", "ctrl+0"),
+        ("shortcuts", "ctrl+shift+/"),
+        ("menu", "f10"),
         ("new_tab", "ctrl+shift+t"),
         ("close_tab", "ctrl+shift+w"),
         ("next_tab", "ctrl+tab"),
@@ -216,8 +226,136 @@ fn builtins() -> BTreeMap<String, Palette> {
             Color::WHITE,
         ],
     };
+    let tinted = |background, foreground, accent, red, green, yellow, blue, purple, cyan| {
+        let mut ansi = aurora.ansi;
+        for (i, c) in [red, green, yellow, blue, purple, cyan]
+            .into_iter()
+            .enumerate()
+        {
+            ansi[i + 1] = c;
+            ansi[i + 9] = Color::from_rgb(c.r * 0.74 + 0.26, c.g * 0.74 + 0.26, c.b * 0.74 + 0.26);
+        }
+        Palette {
+            foreground,
+            background,
+            accent,
+            ansi,
+        }
+    };
     [
         ("aurora", aurora),
+        (
+            "abyss",
+            tinted(
+                color!(0x071b2d),
+                color!(0xe1f5ff),
+                color!(0x48d6fc),
+                color!(0xff858f),
+                color!(0x66eac8),
+                color!(0xfbdc87),
+                color!(0x6faeff),
+                color!(0xae98ff),
+                color!(0x48d6fc),
+            ),
+        ),
+        (
+            "ember",
+            tinted(
+                color!(0x291c1c),
+                color!(0xfce9d9),
+                color!(0xffaa6d),
+                color!(0xff7164),
+                color!(0xbdcf80),
+                color!(0xffc86a),
+                color!(0x8cc6fe),
+                color!(0xeb9dcb),
+                color!(0x77d3da),
+            ),
+        ),
+        (
+            "orchid",
+            tinted(
+                color!(0x201934),
+                color!(0xf3eafa),
+                color!(0xcda0ff),
+                color!(0xfa83ac),
+                color!(0x87e7ad),
+                color!(0xf9d897),
+                color!(0x95aafc),
+                color!(0xcda0ff),
+                color!(0x82d8e2),
+            ),
+        ),
+        (
+            "pine",
+            tinted(
+                color!(0x12241e),
+                color!(0xe4f1db),
+                color!(0xbce698),
+                color!(0xf08877),
+                color!(0xa5de7a),
+                color!(0xeac874),
+                color!(0x82b9ed),
+                color!(0xd89dd9),
+                color!(0x78d7c8),
+            ),
+        ),
+        (
+            "midnight",
+            tinted(
+                color!(0x080a10),
+                color!(0xe6e9f1),
+                color!(0x859bff),
+                color!(0xff6677),
+                color!(0x61d7a4),
+                color!(0xf2c965),
+                color!(0x859bff),
+                color!(0xc299fc),
+                color!(0x6cdaef),
+            ),
+        ),
+        (
+            "coffee",
+            tinted(
+                color!(0x271e18),
+                color!(0xf9ecda),
+                color!(0xe5bc8d),
+                color!(0xfa9282),
+                color!(0xa9cc90),
+                color!(0xe9c184),
+                color!(0x94bde3),
+                color!(0xd49ada),
+                color!(0x95ccbd),
+            ),
+        ),
+        (
+            "cobalt",
+            tinted(
+                color!(0x102449),
+                color!(0xe3edff),
+                color!(0x7abaff),
+                color!(0xff8589),
+                color!(0x65e7b1),
+                color!(0xfbe373),
+                color!(0x7abaff),
+                color!(0xc7a1ff),
+                color!(0x5bdeef),
+            ),
+        ),
+        (
+            "rose",
+            tinted(
+                color!(0x32192b),
+                color!(0xffe7ee),
+                color!(0xff91aa),
+                color!(0xff6984),
+                color!(0xa9dcaa),
+                color!(0xf8c682),
+                color!(0x91b7ed),
+                color!(0xd998f1),
+                color!(0x93dce5),
+            ),
+        ),
         (
             "dusk",
             Palette {
@@ -405,7 +543,8 @@ impl Config {
             ("window", "opacity", w.opacity, 0., 1.),
             ("window", "radius", w.radius, 0., 28.),
             ("window", "padding", w.padding, 6., 40.),
-            ("font", "size", self.font.size, 11., 18.),
+            ("font", "size", self.font.size, 8., 40.),
+            ("font", "line_height", self.font.line_height, 1., 2.),
             ("motion", "spring", self.motion.spring, 0.01, 5.),
         ] {
             if !(min..=max).contains(&value) {

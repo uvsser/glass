@@ -1,5 +1,7 @@
 mod config;
+mod controls;
 mod core;
+mod fonts;
 mod grid;
 mod integration;
 mod ui;
@@ -45,22 +47,34 @@ fn main() -> iced::Result {
         }
         return Ok(());
     }
+    fonts::init();
     let cfg = Config::load().unwrap_or_default();
     iced::application(App::boot, App::update, App::view)
         .title(|a: &App| format!("{} — Glass", a.active().title))
         .window(window::Settings {
+            icon: controls::window_icon(),
             transparent: true,
+            resizable: true,
             blur: cfg.window.blur > 0.,
             decorations: cfg.window.decorations == "native",
             size: Size::new(960., 620.),
-            min_size: Some(Size::new(440., 300.)),
+            min_size: Some(Size::new(400., 280.)),
             platform_specific: window::settings::PlatformSpecific {
                 application_id: "glass".into(),
                 ..Default::default()
             },
             ..Default::default()
         })
-        .theme(|_: &App| iced::Theme::Dark)
+        .theme(|app: &App| {
+            iced::Theme::custom(
+                "Glass",
+                iced::theme::Palette {
+                    primary: app.cfg.palette().accent,
+                    background: iced::color!(0x1b1f2c),
+                    ..iced::theme::Palette::DARK
+                },
+            )
+        })
         .style(|_, _| iced::theme::Style {
             background_color: Color::TRANSPARENT,
             text_color: Color::WHITE,
@@ -83,6 +97,44 @@ enum Panel {
     Settings,
     Search,
     Palette,
+    Menu,
+    Tabs,
+    About,
+}
+#[derive(Debug, Clone, Copy)]
+enum FileAction {
+    ImportFont,
+    ImportTheme,
+    ExportTheme,
+}
+impl FileAction {
+    async fn choose(self) -> Message {
+        let dialog = rfd::AsyncFileDialog::new();
+        let file = match self {
+            Self::ImportFont => {
+                dialog
+                    .set_title("Choose a monospace font")
+                    .add_filter("Font", &["ttf", "otf", "ttc"])
+                    .pick_file()
+                    .await
+            }
+            Self::ImportTheme => {
+                dialog
+                    .set_title("Import a theme")
+                    .add_filter("Glass theme", &["toml"])
+                    .pick_file()
+                    .await
+            }
+            Self::ExportTheme => {
+                dialog
+                    .set_title("Export theme")
+                    .set_file_name("glass-theme.toml")
+                    .save_file()
+                    .await
+            }
+        };
+        Message::Chosen(self, file.map(|f| f.path().to_owned()))
+    }
 }
 #[derive(Debug, Clone)]
 enum Message {
@@ -102,7 +154,10 @@ enum Message {
     Minimize,
     Maximize,
     Quit,
-    Grip,
+    Grip(window::Direction),
+    WindowSize(Size),
+    Dropped(std::path::PathBuf),
+    Fullscreen(bool),
     Panel(Option<Panel>),
     Page(usize),
     Query(String),
@@ -110,11 +165,18 @@ enum Message {
     Profile(usize),
     Change(Box<Config>),
     Bind(String),
-    ThemeFile(bool),
+    Choose(FileAction),
+    Chosen(FileAction, Option<std::path::PathBuf>),
+    Theme(String),
+    Zoom(i8),
     Dismiss,
     Frame,
 }
 struct App {
+    size: Size,
+    fullscreen: bool,
+    custom_frame: bool,
+    lens: bool,
     cfg: Config,
     watch: Option<(notify::RecommendedWatcher, std::sync::mpsc::Receiver<()>)>,
     tabs: Vec<Tab>,
@@ -159,6 +221,10 @@ impl App {
         let error = loaded.as_ref().err().cloned();
         let cfg = loaded.unwrap_or_default();
         let mut app = Self {
+            size: Size::new(960., 620.),
+            fullscreen: false,
+            lens: false,
+            custom_frame: cfg.window.decorations == "custom",
             cfg,
             error,
             watch: config::watch().map_err(|e| eprintln!("{e}")).ok(),
@@ -197,6 +263,12 @@ impl App {
                     text,
                     ..
                 }) => Some(Message::Key(key, modifiers, text.map(|s| s.to_string()))),
+                iced::Event::Window(window::Event::FileDropped(path)) => {
+                    Some(Message::Dropped(path))
+                }
+                iced::Event::Window(window::Event::Resized(size)) => {
+                    Some(Message::WindowSize(size))
+                }
                 iced::Event::Window(window::Event::Focused) => Some(Message::Active(true)),
                 iced::Event::Window(window::Event::Unfocused) => Some(Message::Active(false)),
                 _ => None,
@@ -394,6 +466,35 @@ impl App {
     fn action(&mut self, name: &str) -> Task<Message> {
         match name {
             "new_tab" => self.spawn(None, None),
+            "new_window" => {
+                match std::env::current_exe()
+                    .and_then(|exe| std::process::Command::new(exe).spawn())
+                {
+                    Ok(mut child) => {
+                        std::thread::spawn(move || {
+                            let _ = child.wait();
+                        });
+                    }
+                    Err(e) => self.error = Some(e.to_string()),
+                }
+            }
+            "fullscreen" => {
+                return window_task(|id| {
+                    window::mode(id)
+                        .map(|mode| Message::Fullscreen(mode != window::Mode::Fullscreen))
+                });
+            }
+            "magnifier" => self.lens = !self.lens,
+            "menu" => return self.handle(Message::Panel(Some(Panel::Menu))),
+            "show_open_tabs" => return self.handle(Message::Panel(Some(Panel::Tabs))),
+            "shortcuts" => {
+                self.page = 5;
+                return self.handle(Message::Panel(Some(Panel::Settings)));
+            }
+            "about" => return self.handle(Message::Panel(Some(Panel::About))),
+            "zoom_in" => return self.handle(Message::Zoom(1)),
+            "zoom_out" => return self.handle(Message::Zoom(-1)),
+            "reset_zoom" => return self.handle(Message::Zoom(0)),
             "split_right" => self.spawn(Some(Axis::Vertical), None),
             "split_down" => self.spawn(Some(Axis::Horizontal), None),
             "close_tab" => return self.close(self.id()),
@@ -409,7 +510,10 @@ impl App {
             }
             "next_tab" => self.index = (self.index + 1) % self.tabs.len(),
             "previous_tab" => self.index = (self.index + self.tabs.len() - 1) % self.tabs.len(),
-            "settings" => return self.handle(Message::Panel(Some(Panel::Settings))),
+            "settings" => {
+                self.page = 0;
+                return self.handle(Message::Panel(Some(Panel::Settings)));
+            }
             "command_palette" => return self.handle(Message::Panel(Some(Panel::Palette))),
             "previous_prompt" => self.active().session.previous_prompt(),
             "search" => return self.handle(Message::Panel(Some(Panel::Search))),
@@ -499,7 +603,14 @@ impl App {
                 if k == N(Named::Escape) && self.panel.is_some() {
                     return self.handle(Panel(None));
                 }
-                let shortcut = chord(&k, m);
+                if k == N(Named::Escape) && self.lens {
+                    self.lens = false;
+                    return Task::none();
+                }
+                let shortcut = match chord(&k, m).as_str() {
+                    "ctrl+=" | "ctrl+shift+=" | "ctrl+shift++" => "ctrl++".to_owned(),
+                    other => other.to_owned(),
+                };
                 if let Some(name) = &self.bind {
                     if matches!(
                         k,
@@ -517,6 +628,19 @@ impl App {
                     return self.handle(Change(Box::new(cfg)));
                 }
                 if self.panel.is_some() {
+                    if let Some((name, _)) =
+                        self.cfg.keybindings.iter().find(|(_, v)| **v == shortcut)
+                    {
+                        match name.as_str() {
+                            "fullscreen" | "zoom_in" | "zoom_out" | "reset_zoom" => {
+                                return self.action(&name.clone());
+                            }
+                            "menu" | "show_open_tabs" | "settings" | "shortcuts" => {
+                                return self.handle(Panel(None));
+                            }
+                            _ => {}
+                        }
+                    }
                     return Task::none();
                 }
                 if let Some((name, _)) = self.cfg.keybindings.iter().find(|(_, v)| **v == shortcut)
@@ -550,6 +674,7 @@ impl App {
                 return self.action(&name);
             }
             Tab(i) => {
+                self.panel = None;
                 if i < self.tabs.len() {
                     self.index = i
                 }
@@ -557,7 +682,21 @@ impl App {
             Close(id) => return self.close(id),
             Split(e) => self.tabs[self.index].panes.resize(e.split, e.ratio),
             Drag => return window_task(window::drag),
-            Grip => return window_task(|id| window::drag_resize(id, window::Direction::SouthEast)),
+            Grip(dir) => return window_task(move |id| window::drag_resize(id, dir)),
+            WindowSize(size) => self.size = size,
+            Fullscreen(on) => {
+                self.fullscreen = on;
+                return window_task(move |id| {
+                    window::set_mode(
+                        id,
+                        if on {
+                            window::Mode::Fullscreen
+                        } else {
+                            window::Mode::Windowed
+                        },
+                    )
+                });
+            }
             Minimize => return window_task(|id| window::minimize(id, true)),
             Maximize => return window_task(window::toggle_maximize),
             Quit => return iced::exit(),
@@ -574,7 +713,11 @@ impl App {
             Page(i) => {
                 self.page = i;
                 self.bind = None;
-                self.query.clear()
+                self.query.clear();
+                return operation::snap_to(
+                    "settings-body",
+                    iced::widget::scrollable::RelativeOffset::START,
+                );
             }
             Query(s) => self.query = s,
             Submit => match self.panel {
@@ -592,22 +735,54 @@ impl App {
                 Ok(()) => self.apply_config(*cfg),
                 Err(e) => self.error = Some(e),
             },
-            ThemeFile(import) => {
-                let path = std::path::Path::new(&self.query);
-                if import {
-                    match self.cfg.import_theme(path) {
-                        Ok(name) => {
-                            let mut c = self.cfg.clone();
-                            c.theme.name = name;
-                            return self.handle(Change(Box::new(c)));
-                        }
-                        Err(e) => self.error = Some(e),
-                    }
+            Zoom(step) => {
+                let mut cfg = self.cfg.clone();
+                cfg.font.size = if step == 0 {
+                    13.5
                 } else {
-                    self.error = self.cfg.export_theme(path).err();
-                    if self.error.is_none() {
-                        self.query.clear()
+                    (cfg.font.size + step as f32).clamp(8., 40.)
+                };
+                return self.handle(Change(Box::new(cfg)));
+            }
+            Theme(name) => {
+                let mut cfg = self.cfg.clone();
+                cfg.theme.name = name;
+                return self.handle(Change(Box::new(cfg)));
+            }
+            Dropped(path) => {
+                if self.panel == Some(crate::Panel::Settings) {
+                    let ext = path
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    let action = match (self.page, ext.as_str()) {
+                        (1, "ttf" | "otf" | "ttc") => FileAction::ImportFont,
+                        (2, "toml") => FileAction::ImportTheme,
+                        _ => return Task::none(),
+                    };
+                    return self.handle(Chosen(action, Some(path)));
+                }
+            }
+            Choose(action) => return Task::perform(action.choose(), |msg| msg),
+            Chosen(_, None) => {}
+            Chosen(action, Some(path)) => {
+                let mut cfg = self.cfg.clone();
+                let result = match action {
+                    FileAction::ImportFont => {
+                        fonts::import(&path).map(|name| cfg.font.family = name)
                     }
+                    FileAction::ImportTheme => {
+                        cfg.import_theme(&path).map(|name| cfg.theme.name = name)
+                    }
+                    FileAction::ExportTheme => {
+                        self.error = cfg.export_theme(&path).err();
+                        return Task::none();
+                    }
+                };
+                match result {
+                    Ok(()) => return self.handle(Change(Box::new(cfg))),
+                    Err(e) => self.error = Some(e),
                 }
             }
             Dismiss => self.error = None,

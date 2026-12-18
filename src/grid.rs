@@ -12,20 +12,16 @@ use alacritty_terminal::{
     vte::ansi::{Color as Ansi, CursorShape, NamedColor},
 };
 use iced::{
-    Color, Element, Event, Fill, Font, Length, Pixels, Point, Rectangle, Renderer, Size, Theme,
+    Color, Element, Event, Fill, Length, Pixels, Point, Rectangle, Renderer, Size, Theme,
     advanced::{
-        Clipboard, InputMethod, Layout, Shell, Text, Widget, graphics, input_method, layout, mouse,
-        renderer,
+        Clipboard, InputMethod, Layout, Shell, Text, Widget, input_method, layout, mouse, renderer,
         renderer::Renderer as _,
         text::{self, Paragraph as _, Renderer as _},
         widget::{Tree, tree},
     },
     alignment, font, keyboard, window,
 };
-use std::{
-    sync::OnceLock,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 pub fn view<'a>(
     id: usize,
@@ -33,6 +29,7 @@ pub fn view<'a>(
     config: &'a Config,
     focused: bool,
     theme: Option<&'a str>,
+    lens: bool,
 ) -> Element<'a, Message> {
     Element::new(Grid {
         id,
@@ -40,10 +37,25 @@ pub fn view<'a>(
         config,
         focused,
         theme,
+        lens,
+        preview: false,
     })
 }
 
+pub fn preview<'a>(shell: &'a crate::Shell, config: &'a Config) -> Element<'a, Message> {
+    Element::new(Grid {
+        id: 0,
+        session: &shell.session,
+        config,
+        focused: false,
+        theme: shell.theme.as_deref(),
+        lens: false,
+        preview: true,
+    })
+}
 struct Grid<'a> {
+    lens: bool,
+    preview: bool,
     id: usize,
     session: &'a Session,
     config: &'a Config,
@@ -64,26 +76,6 @@ struct State {
     cursor: Option<(Point, Point, Instant)>,
 }
 
-// Iced font family names are static. Intern only installed monospace names once.
-fn font_for(name: &str) -> Font {
-    static FAMILIES: OnceLock<Vec<String>> = OnceLock::new();
-    let names = FAMILIES.get_or_init(|| {
-        graphics::text::font_system()
-            .write()
-            .unwrap()
-            .raw()
-            .db()
-            .faces()
-            .filter(|face| face.monospaced)
-            .flat_map(|face| face.families.iter().map(|(name, _)| name.clone()))
-            .collect()
-    });
-    names
-        .iter()
-        .find(|s| s.eq_ignore_ascii_case(name))
-        .map_or(Font::MONOSPACE, |s| Font::with_name(s))
-}
-
 struct Metrics {
     family: String,
     format: Text<&'static str>,
@@ -93,12 +85,12 @@ struct Metrics {
 impl Metrics {
     fn new(config: &Config) -> Self {
         let size = config.font.size;
-        let height = (size * 1.4).ceil();
+        let height = (size * config.font.line_height).ceil();
         let format = Text {
             content: "M",
             size: Pixels(size),
             bounds: Size::INFINITE,
-            font: font_for(&config.font.family),
+            font: crate::fonts::font_for(&config.font.family),
             line_height: text::LineHeight::Absolute(Pixels(height)),
             align_x: text::Alignment::Left,
             align_y: alignment::Vertical::Top,
@@ -181,7 +173,9 @@ impl Widget<Message, Theme, Renderer> for Grid<'_> {
     fn layout(&mut self, tree: &mut Tree, _: &Renderer, limits: &layout::Limits) -> layout::Node {
         let state = tree.state.downcast_mut::<State>();
         if state.metrics.as_ref().is_none_or(|m| {
-            m.family != self.config.font.family || m.format.size.0 != self.config.font.size
+            m.family != self.config.font.family
+                || m.format.size.0 != self.config.font.size
+                || m.height != (self.config.font.size * self.config.font.line_height).ceil()
         }) {
             state.metrics = Some(Metrics::new(self.config));
             state.cursor = None;
@@ -196,7 +190,7 @@ impl Widget<Message, Theme, Renderer> for Grid<'_> {
         _: &Rectangle,
         _: &Renderer,
     ) -> mouse::Interaction {
-        if cursor.is_over(layout.bounds()) {
+        if !self.preview && cursor.is_over(layout.bounds()) {
             mouse::Interaction::Text
         } else {
             mouse::Interaction::None
@@ -213,6 +207,9 @@ impl Widget<Message, Theme, Renderer> for Grid<'_> {
         shell: &mut Shell<'_, Message>,
         _: &Rectangle,
     ) {
+        if self.preview {
+            return;
+        }
         let state = tree.state.downcast_mut::<State>();
         let bounds = layout.bounds();
         let Some(m) = &state.metrics else { return };
@@ -294,7 +291,17 @@ impl Widget<Message, Theme, Renderer> for Grid<'_> {
                 shell.request_redraw();
                 shell.capture_event();
             }
-            Event::Mouse(event) => self.mouse(state, bounds, cursor, *event, shell),
+            Event::Mouse(event) => {
+                if self.lens
+                    && matches!(
+                        event,
+                        mouse::Event::CursorMoved { .. } | mouse::Event::CursorLeft
+                    )
+                {
+                    shell.request_redraw();
+                }
+                self.mouse(state, bounds, cursor, *event, shell)
+            }
             _ => {}
         }
     }
@@ -305,7 +312,7 @@ impl Widget<Message, Theme, Renderer> for Grid<'_> {
         _: &Theme,
         _: &renderer::Style,
         layout: Layout<'_>,
-        _: mouse::Cursor,
+        cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_ref::<State>();
@@ -319,6 +326,25 @@ impl Widget<Message, Theme, Renderer> for Grid<'_> {
             .palette_for(self.theme.unwrap_or(&self.config.theme.name));
         let term = self.session.term.lock().unwrap();
         let content = term.renderable_content();
+        // A thumbnail mirrors the rendered cells without ever resizing the underlying PTY.
+        let scaled;
+        let m = if self.preview {
+            let ratio = (bounds.width / (term.columns() as f32 * m.width))
+                .min(bounds.height / (term.screen_lines() as f32 * m.height));
+            scaled = Metrics {
+                family: m.family.clone(),
+                width: m.width * ratio,
+                height: m.height * ratio,
+                format: Text {
+                    size: Pixels(m.format.size.0 * ratio),
+                    line_height: text::LineHeight::Absolute(Pixels(m.height * ratio)),
+                    ..m.format
+                },
+            };
+            &scaled
+        } else {
+            m
+        };
         let mut run = String::new();
         let mut origin = Point::ORIGIN;
         let mut previous = Color::TRANSPARENT;
@@ -477,6 +503,69 @@ impl Widget<Message, Theme, Renderer> for Grid<'_> {
                 ),
                 _ => rect(renderer, pos, m.width, m.height, tint.scale_alpha(0.65)),
             }
+        }
+        // Draw a magnified slice of the row under the pointer without reflowing the shell.
+        if self.lens
+            && let Some(at) = cursor.position_in(bounds)
+        {
+            let row = ((at.y / m.height + residual) as usize).min(term.screen_lines() - 1);
+            let line = Line(row as i32 - offset);
+            let width = m.width * 2.;
+            let n = (((bounds.width - 20.).min(510.) / width) as usize).min(term.columns());
+            if n == 0 || bounds.height < m.height * 2. + 14. {
+                return;
+            }
+            let start = ((at.x / m.width) as usize)
+                .saturating_sub(n / 2)
+                .min(term.columns() - n);
+            let w = width * n as f32 + 18.;
+            let h = m.height * 2. + 12.;
+            let x = bounds.x + (at.x - w / 2.).clamp(0., bounds.width - w);
+            let y = bounds.y
+                + if at.y > h + 16. {
+                    at.y - h - 12.
+                } else {
+                    (at.y + 20.).min(bounds.height - h)
+                };
+            let lens = Rectangle::new(Point::new(x, y), Size::new(w, h));
+            renderer.start_layer(clip);
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds: lens,
+                    border: iced::Border {
+                        width: 1.5,
+                        radius: 10.into(),
+                        color: palette.accent,
+                    },
+                    ..Default::default()
+                },
+                palette.background,
+            );
+            for i in 0..n {
+                let cell = &term.grid()[CellPoint::new(line, Column(start + i))];
+                if cell
+                    .flags
+                    .intersects(Flags::HIDDEN | Flags::WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                let mut glyph = cell.c.to_string();
+                if let Some(chars) = cell.zerowidth() {
+                    glyph.extend(chars)
+                }
+                renderer.fill_text(
+                    Text {
+                        size: Pixels(m.format.size.0 * 2.),
+                        bounds: lens.size(),
+                        line_height: text::LineHeight::Absolute(Pixels(m.height * 2.)),
+                        ..m.format.with_content(glyph)
+                    },
+                    Point::new(x + 9. + i as f32 * width, y + 6.),
+                    color(cell.fg, content.colors, &palette),
+                    lens,
+                );
+            }
+            renderer.end_layer();
         }
     }
 }

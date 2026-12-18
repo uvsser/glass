@@ -1,10 +1,10 @@
 [package]
 name = "glass"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 
 [dependencies]
-iced = { version="0.14", features=["tokio","advanced"] }
+iced = { version="0.14", features=["tokio","advanced","svg"] }
 alacritty_terminal = "0.25.1"
 portable-pty = "0.9"
 serde = {version="1",features=["derive"]}
@@ -13,5 +13,9 @@ toml_edit = "0.25"
 notify = "8"
 open = "5"
 async-channel = "2"
+resvg = "0.45"
+fontdb = "0.23"
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+
 [profile.dev]
 debug = 0

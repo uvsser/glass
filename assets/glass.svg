@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+ <defs>
+  <linearGradient id="rim" x2=".85" y2="1">
+   <stop stop-color="#bbfff4"/><stop offset=".38" stop-color="#55d8ff"/><stop offset=".74" stop-color="#7775ff"/><stop offset="1" stop-color="#eea4ff"/>
+  </linearGradient>
+  <linearGradient id="pane" x1=".2" x2=".84" y2="1">
+   <stop stop-color="#255991"/><stop offset=".5" stop-color="#15284d"/><stop offset="1" stop-color="#392963"/>
+  </linearGradient>
+  <linearGradient id="shine" x2=".65" y2="1">
+   <stop stop-color="#fff" stop-opacity=".55"/><stop offset="1" stop-color="#9bebff" stop-opacity="0"/>
+  </linearGradient>
+ </defs>
+ <rect x="22" y="19" width="212" height="218" rx="56" fill="url(#rim)" transform="rotate(-7 128 128)"/>
+ <rect x="17" y="31" width="222" height="194" rx="47" fill="url(#pane)" stroke="url(#rim)" stroke-width="5"/>
+ <path d="M19 146V79Q19 33 66 33H194Q222 33 232 60L19 170Z" fill="url(#shine)"/>
+ <path d="M68 89l47 39-47 39" stroke="#fff" stroke-width="19" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+ <path d="M137 167h50" stroke="#88fff0" stroke-width="18" stroke-linecap="round"/>
+</svg>

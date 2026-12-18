@@ -11,11 +11,11 @@ Clone the private repository using a GitHub account with access. If you use the 
 ```sh
 gh repo clone uvsser/glass
 cd glass
-cargo install --locked --path .
+./install.sh
 glass
 ```
 
-You can also clone with `git clone https://github.com/uvsser/glass.git`. Cargo installs the executable in `~/.cargo/bin` by default. If your shell cannot find it, run `~/.cargo/bin/glass`.
+You can also clone with `git clone https://github.com/uvsser/glass.git`. The installer updates Glass for your account, adds its icon and launcher to the applications menu, and makes the executable available in `~/.cargo/bin` and `~/.local/bin` by default. Open **Glass** from the app launcher or type `glass` in any directory. If neither folder is on your PATH, run `~/.cargo/bin/glass`.
 
 To run directly from the checkout without installing, use `cargo run --locked --release`. The first build downloads and compiles the dependencies.
 
@@ -27,7 +27,14 @@ Glass creates `~/.config/glass/config.toml` under the standard config directory 
 
 | Shortcut | Action |
 | --- | --- |
+| F10 | Open the menu |
+| F11 | Toggle full screen |
 | Ctrl+, | Open settings |
+| Ctrl+Shift+N | Open a new window |
+| Ctrl+Shift+A | Show open tabs with live previews |
+| Ctrl+Shift+M | Magnify the text under the pointer |
+| Ctrl++ / Ctrl+− / Ctrl+0 | Increase, decrease, or reset font size |
+| Ctrl+Shift+/ | View or rebind shortcuts |
 | Ctrl+K | Open the command palette |
 | Ctrl+Shift+T / W | Open a tab / close the focused pane |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
@@ -36,6 +43,10 @@ Glass creates `~/.config/glass/config.toml` under the standard config directory 
 | Ctrl+Shift+C / V | Copy / paste |
 | Ctrl+Shift+F | Search scrollback with a regular expression |
 | Esc | Dismiss a panel |
+
+Drag any edge or corner to resize the window. Double-click the empty title bar to maximize or restore it. Press Esc to turn off the magnifier.
+
+Under **Settings → Text & cursor**, select an installed monospace family or import a TTF, OTF, or TTC file. Imported fonts are private to Glass. **Settings → Themes** includes 12 palettes and lets you import or export Glass theme files. You can also drop a font or theme onto its settings page. The file picker uses the desktop portal or Zenity.
 
 ## Optional shell hooks
 
