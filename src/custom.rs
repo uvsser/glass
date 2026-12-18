@@ -88,22 +88,26 @@ impl App {
     pub fn wallpaper(&self) -> Element<'_, Message> {
         if let Some(handle) = &self.custom.image {
             let w = &self.cfg.window;
-            Image::new(handle.clone())
-                .width(Fill)
-                .height(Fill)
-                .opacity(w.wallpaper_opacity)
-                .border_radius(if self.custom_frame && !self.fullscreen {
-                    w.radius
-                } else {
-                    0.
-                })
-                .content_fit(match w.wallpaper_fit.as_str() {
-                    "fit" => ContentFit::Contain,
-                    "stretch" => ContentFit::Fill,
-                    "center" => ContentFit::None,
-                    _ => ContentFit::Cover,
-                })
-                .into()
+            iced::widget::container(
+                Image::new(handle.clone())
+                    .width(Fill)
+                    .height(Fill)
+                    .opacity(w.wallpaper_opacity)
+                    .border_radius(if self.custom_frame && !self.fullscreen {
+                        w.radius
+                    } else {
+                        0.
+                    })
+                    .content_fit(match w.wallpaper_fit.as_str() {
+                        "fit" => ContentFit::Contain,
+                        "stretch" => ContentFit::Fill,
+                        "center" => ContentFit::ScaleDown,
+                        _ => ContentFit::Cover,
+                    }),
+            )
+            .center(Fill)
+            .clip(true)
+            .into()
         } else {
             space().width(Fill).height(Fill).into()
         }

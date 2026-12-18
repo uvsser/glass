@@ -59,8 +59,19 @@ impl PromptScanner {
             return None;
         }
         for (i, &b) in bytes.iter().enumerate() {
-            if self.matched == PREFIX.len() && matches!(b, 7 | 27) {
-                self.matched = usize::from(b == 27);
+            // An ST terminator can straddle reads. Consume both bytes before
+            // recording the boundary, including when the escape starts a new OSC.
+            if self.matched == PREFIX.len() && b == 27 {
+                self.matched += 1;
+                continue;
+            }
+            let awaiting_st = self.matched == PREFIX.len() + 1;
+            if awaiting_st && b != b'\\' {
+                self.suffix.clear();
+                self.matched = 1;
+            }
+            if (self.matched == PREFIX.len() && b == 7) || (awaiting_st && b == b'\\') {
+                self.matched = 0;
                 let mark = self.suffix.split(|&b| b == b';').next();
                 if mark == Some(b"D") {
                     self.pending_status = self
