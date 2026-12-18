@@ -205,6 +205,7 @@ struct App {
     bind: Option<String>,
     error: Option<String>,
     quake: bool,
+    tab_slide: Option<(usize, Instant)>,
     transition: Instant,
     progress: f32,
     focused: bool,
@@ -256,6 +257,7 @@ impl App {
             query: String::new(),
             bind: None,
             quake: false,
+            tab_slide: None,
             transition: Instant::now(),
             progress: 0.,
             focused: true,
@@ -278,12 +280,20 @@ impl App {
             iced::event::listen_with(|event, status, _| match event {
                 iced::Event::Keyboard(keyboard::Event::KeyPressed {
                     key,
+                    modified_key,
+                    location,
                     modifiers,
                     text,
                     ..
                 }) if status == iced::event::Status::Ignored
                     || key == Key::Named(Named::Escape) =>
                 {
+                    // The unmodified key strips Num Lock and turns KP_1 into End.
+                    let key = if location == keyboard::Location::Numpad {
+                        modified_key
+                    } else {
+                        key
+                    };
                     Some(Message::Key(key, modifiers, text.map(|s| s.to_string())))
                 }
                 iced::Event::Window(window::Event::FileDropped(path)) => {
@@ -314,10 +324,13 @@ impl App {
                     .map(|_| Message::SavePreview),
             );
         }
-        if self.progress < 1. {
+        if self.progress < 1. || self.tab_slide.is_some() {
             subs.push(window::frames().map(|_| Message::Frame))
         }
         Subscription::batch(subs)
+    }
+    fn slide_progress(&self, start: Instant) -> f32 {
+        (start.elapsed().as_secs_f32() / (self.cfg.motion.spring * 0.5).clamp(0.08, 0.32)).min(1.)
     }
     fn terminal_focused(&self) -> bool {
         self.focused && matches!(self.panel, None | Some(Panel::Menu | Panel::TabMenu(..)))
@@ -636,9 +649,13 @@ impl App {
         Task::none()
     }
     fn update(&mut self, msg: Message) -> Task<Message> {
+        let old_index = self.index;
         let before = self.pane_id();
         let was = self.terminal_focused();
         let task = self.handle(msg);
+        if old_index != self.index && !self.cfg.motion.reduce {
+            self.tab_slide = Some((old_index, Instant::now()));
+        }
         if let Some(Panel::Rename(id) | Panel::TabMenu(id, _)) = self.panel
             && !self.tabs.iter().any(|t| t.id == id)
         {
@@ -695,6 +712,12 @@ impl App {
                 }
             }
             Frame => {
+                if self
+                    .tab_slide
+                    .is_some_and(|(_, start)| self.slide_progress(start) >= 1.)
+                {
+                    self.tab_slide = None;
+                }
                 self.progress = if self.cfg.motion.reduce {
                     1.
                 } else {

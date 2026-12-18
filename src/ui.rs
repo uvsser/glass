@@ -137,7 +137,7 @@ impl App {
             .partition_point(|t| t.pinned)
             .min(count.saturating_sub(1));
         let first = (self.index + 1).saturating_sub(count) + pinned;
-        let tab_width = ((room + 4.) / count as f32 - 4.).min(166.);
+        let tab_width = ((room + 4.) / count as f32 - 4.).min(154.);
         for (slot, i) in (0..pinned).chain(first..first + count - pinned).enumerate() {
             let t = &self.tabs[i];
             let active = i == self.index;
@@ -160,24 +160,19 @@ impl App {
             if title.chars().count() > max_chars {
                 title = title.chars().take(max_chars - 1).chain(['…']).collect();
             }
-            let glyph = if t.pinned { "pin" } else { "terminal" };
-            let caption = container(
-                row![
-                    icon(glyph, if active || t.pinned { accent } else { MUTED }),
-                    text(title).size(14).wrapping(text::Wrapping::None)
-                ]
-                .spacing(6)
-                .align_y(Center),
-            )
-            .padding([7, 9])
-            .width(tab_width - 31.)
-            .clip(true)
-            .style(move |_| container::Style {
-                text_color: Some(if active { accent } else { MUTED }),
-                background: active.then_some(accent.scale_alpha(0.16).into()),
-                border: iced::border::rounded(9),
-                ..Default::default()
-            });
+            let mut caption = row![].spacing(7).align_y(Center);
+            if t.pinned {
+                caption = caption.push(icon("pin", accent));
+            }
+            let caption =
+                container(caption.push(text(title).size(14).wrapping(text::Wrapping::None)))
+                    .padding([7, 11])
+                    .width(tab_width - 31.)
+                    .clip(true)
+                    .style(move |_| container::Style {
+                        text_color: Some(if active { TEXT } else { MUTED }),
+                        ..Default::default()
+                    });
             let tab = row![
                 mouse_area(caption)
                     .interaction(Interaction::Pointer)
@@ -192,8 +187,32 @@ impl App {
             ))));
             tabs = tabs.push(tab);
         }
+        let slot = |index: usize| index.min(count - 1) as f32;
+        let mut x = slot(self.index);
+        if let Some((from, start)) = self.tab_slide {
+            let t = self.slide_progress(start);
+            x += (slot(from) - x) * (1. - t).powi(3);
+        }
+        let glass = container(space().width(tab_width).height(32)).style(move |_| {
+            let gradient = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
+                .add_stop(0., Color::WHITE.scale_alpha(0.16))
+                .add_stop(1., accent.scale_alpha(0.09));
+            container::Style {
+                background: Some(gradient.into()),
+                border: iced::border::rounded(11)
+                    .width(1.)
+                    .color(Color::WHITE.scale_alpha(0.18)),
+                ..Default::default()
+            }
+        });
+        let track = container(glass)
+            .padding(iced::Padding::default().left(x * (tab_width + 4.)))
+            .width(count as f32 * (tab_width + 4.) - 4.);
+        let strip = container(stack![track, tabs])
+            .padding(3)
+            .style(|_| surface(Color::BLACK.scale_alpha(0.14), 14.));
         let mut header = row![
-            container(tabs).max_width(room).clip(true),
+            strip,
             tool(
                 "plus",
                 "New tab",
@@ -283,7 +302,7 @@ impl App {
         .on_resize(6, Split)
         .on_click(|p| Focus(*tab.panes.get(p).unwrap()));
         let pad = cfg.window.padding;
-        let mut body = column![container(header).padding([11, 15])];
+        let mut body = column![container(header).padding([9, 12])];
         if self.panel == Some(super::Panel::Search) {
             body = body.push(
                 container(
