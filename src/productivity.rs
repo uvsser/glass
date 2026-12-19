@@ -63,7 +63,7 @@ pub enum Msg {
     Case,
     Regex,
     Git(usize, String),
-    History(Vec<String>),
+    History(std::sync::Arc<[String]>),
     Suggest,
     Paste,
 }
@@ -74,7 +74,7 @@ pub struct Tools {
     pub closed: Option<(usize, Instant)>,
     split: Option<(usize, pane_grid::Split, f32, f32, Instant)>,
     pub page: Page,
-    pub history: Vec<String>,
+    pub history: std::sync::Arc<[String]>,
     pub library: Library,
     pub name: String,
     pub value: String,
@@ -85,7 +85,7 @@ pub struct Tools {
     checking: bool,
     pub closing: Vec<usize>,
     quit: bool,
-    ticks: u32,
+    pub running: bool,
     pub paste: Option<(usize, String)>,
 }
 impl Tools {
@@ -287,17 +287,27 @@ impl App {
         Task::none()
     }
     pub fn read_history() -> Task<Message> {
-        worker(|| Message::Util(Msg::History(history::load())))
+        worker(|| Message::Util(Msg::History(history::load().into())))
     }
     pub fn tick(&mut self) -> Task<Message> {
-        self.util.ticks = self.util.ticks.wrapping_add(1);
+        let mut changed = std::mem::take(&mut self.maintenance);
+        if !changed && !self.util.running {
+            return Task::none();
+        }
+        self.util.running = false;
         let active = self.pane_id();
         for (&id, s) in &mut self.shells {
+            if !changed && s.info.since.is_none() {
+                continue;
+            }
             if s.session.busy() {
+                // Direct programs signal EOF themselves. Only poll shell jobs.
+                self.util.running |= !s.session.direct_command;
                 s.info.suggestion.clear();
                 s.info.since.get_or_insert_with(Instant::now);
                 s.info.status = "● ";
             } else if let Some(t) = s.info.since.take() {
+                changed = true;
                 s.info.status = "✓ ";
                 if t.elapsed().as_secs() >= 10
                     && (id != active || !self.focused)
@@ -313,9 +323,13 @@ impl App {
                 }
             }
         }
-        if self.util.ticks % 3 == 1 {
+        if changed {
             self.save_workspace();
+            if self.cfg.git_status && self.util.checking {
+                self.maintenance = true;
+            }
             if self.cfg.git_status
+                && !self.minimized
                 && !self.util.checking
                 && let Some(cwd) = self.active().session.cwd()
             {

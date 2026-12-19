@@ -11,11 +11,12 @@ use iced::keyboard::{Key, Modifiers, key::Named};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::{
     io::{ErrorKind, Read, Write},
+    os::fd::{AsRawFd, BorrowedFd},
     path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender},
+        mpsc::{self, Receiver, Sender, SyncSender},
     },
     thread,
     time::Instant,
@@ -38,6 +39,7 @@ impl Dimensions for Size {
 pub struct Listener {
     input: Sender<Vec<u8>>,
     events: SyncSender<Event>,
+    notify: Arc<AtomicBool>,
 }
 
 impl EventListener for Listener {
@@ -49,7 +51,9 @@ impl EventListener for Listener {
             Event::MouseCursorDirty | Event::Wakeup => {}
             // Never let a flood of bells or title changes block the parser.
             other => {
-                let _ = self.events.try_send(other);
+                if self.events.try_send(other).is_ok() {
+                    self.notify.store(true, Ordering::Release);
+                }
             }
         }
     }
@@ -69,10 +73,11 @@ pub struct Session {
     input: Sender<Vec<u8>>,
     events: Receiver<Event>,
     dirty: Arc<AtomicBool>,
+    visible: Arc<AtomicBool>,
     ended: Arc<AtomicBool>,
     size: PtySize,
     history: std::cell::Cell<(usize, bool, usize)>,
-    direct_command: bool,
+    pub(crate) direct_command: bool,
     prompts: Arc<Mutex<std::collections::VecDeque<usize>>>,
     finished: Arc<AtomicBool>,
     status: Arc<Mutex<Option<i32>>>,
@@ -107,7 +112,17 @@ impl Session {
         let pair = native_pty_system()
             .openpty(size)
             .map_err(|e| e.to_string())?;
-        let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+        // Own the read descriptor so the parser can wait for synchronized-output
+        // deadlines without a second reader thread and a queue of copied chunks.
+        let raw = pair
+            .master
+            .as_raw_fd()
+            .ok_or("Missing Linux PTY descriptor")?;
+        // SAFETY: pair.master owns this descriptor until after the clone completes.
+        let fd = unsafe { BorrowedFd::borrow_raw(raw) }
+            .try_clone_to_owned()
+            .map_err(|e| e.to_string())?;
+        let mut reader = std::fs::File::from(fd);
         let mut writer = pair.master.take_writer().map_err(|e| e.to_string())?;
         let mut cmd = CommandBuilder::new(&profile.command);
         cmd.args(&profile.args);
@@ -139,7 +154,10 @@ impl Session {
 
         let (input, writes) = mpsc::channel::<Vec<u8>>();
         let (events, rx) = mpsc::sync_channel(128);
+        let visible = Arc::new(AtomicBool::new(true));
+        let notify = Arc::new(AtomicBool::new(false));
         let listener = Listener {
+            notify: notify.clone(),
             input: input.clone(),
             events,
         };
@@ -163,6 +181,7 @@ impl Session {
             input,
             events: rx,
             dirty: dirty.clone(),
+            visible: visible.clone(),
             ended: ended.clone(),
             size,
         };
@@ -175,64 +194,76 @@ impl Session {
             }
         });
 
-        // Bound buffered output while keeping blocking reads outside the grid lock.
-        let (output, chunks) = mpsc::sync_channel(8);
-        thread::spawn(move || {
-            let mut buf = [0u8; 16384];
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        if output.send(buf[..n].to_vec()).is_err() {
-                            break;
-                        }
-                    }
-                    Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-                    Err(_) => break,
-                }
-            }
-        });
         thread::spawn(move || {
             let mut scanner = crate::integration::PromptScanner::default();
             let mut parser: Processor = Processor::new();
+            let mut buf = [0u8; 16384];
             loop {
-                // Flush an abandoned synchronized update even if the PTY goes idle.
-                let block = match parser.sync_timeout().sync_timeout() {
-                    Some(deadline) => {
-                        chunks.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                    }
-                    None => chunks.recv().map_err(|_| RecvTimeoutError::Disconnected),
-                };
-                match block {
-                    Ok(bytes) => {
-                        let mut remaining = bytes.as_slice();
-                        let mut t = term.lock().unwrap();
-                        while let Some(end) = scanner.next(remaining) {
-                            parser.advance(&mut *t, &remaining[..end]);
-                            remaining = &remaining[end..];
-                            *status.lock().unwrap() = scanner.status;
-                            let grid = t.grid();
-                            let row = grid.history_size() + grid.cursor.point.line.0 as usize;
-                            let mut marks = prompts.lock().unwrap();
-                            if !marks.is_empty() {
-                                finished.store(true, Ordering::Release);
-                            }
-                            if marks.back().is_some_and(|last| *last >= row) {
-                                marks.clear();
-                            }
-                            if marks.len() >= 4096 {
-                                marks.pop_front();
-                            }
-                            marks.push_back(row);
+                // Plain streams require just one blocking read. Never wait on I/O
+                // with the grid locked, even for incomplete synchronized updates.
+                if let Some(deadline) = parser.sync_timeout().sync_timeout() {
+                    let timeout = deadline.saturating_duration_since(Instant::now());
+                    let mut poll = libc::pollfd {
+                        fd: reader.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    };
+                    let ms = timeout.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32;
+                    // SAFETY: poll points to one initialized entry and reader owns its fd.
+                    let n = unsafe { libc::poll(&mut poll, 1, ms) };
+                    if n < 0 {
+                        if std::io::Error::last_os_error().kind() == ErrorKind::Interrupted {
+                            continue;
                         }
-                        if !remaining.is_empty() {
-                            parser.advance(&mut *t, remaining);
-                        }
+                        break;
                     }
-                    Err(RecvTimeoutError::Timeout) => parser.stop_sync(&mut *term.lock().unwrap()),
-                    Err(RecvTimeoutError::Disconnected) => break,
+                    if n == 0 || ms == 0 {
+                        parser.stop_sync(&mut *term.lock().unwrap());
+                        if visible.load(Ordering::Acquire) || notify.swap(false, Ordering::AcqRel) {
+                            invalidate(&dirty);
+                        }
+                        continue;
+                    }
                 }
-                invalidate(&dirty);
+                let n = match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                };
+                let mut remaining = &buf[..n];
+                {
+                    let mut t = term.lock().unwrap();
+                    while let Some(end) = scanner.next(remaining) {
+                        parser.advance(&mut *t, &remaining[..end]);
+                        remaining = &remaining[end..];
+                        *status.lock().unwrap() = scanner.status;
+                        let grid = t.grid();
+                        let row = grid.history_size() + grid.cursor.point.line.0 as usize;
+                        let mut marks = prompts.lock().unwrap();
+                        if !marks.is_empty() {
+                            finished.store(true, Ordering::Release);
+                        }
+                        if marks.back().is_some_and(|last| *last >= row) {
+                            marks.clear();
+                        }
+                        if marks.len() >= 4096 {
+                            marks.pop_front();
+                        }
+                        marks.push_back(row);
+                    }
+                    if !remaining.is_empty() {
+                        parser.advance(&mut *t, remaining);
+                    }
+                }
+                // Parse hidden output normally, but only wake the GUI for events
+                // such as titles, bells, prompt completion or a visible pane.
+                if notify.swap(false, Ordering::AcqRel)
+                    || visible.load(Ordering::Acquire)
+                    || finished.load(Ordering::Acquire)
+                {
+                    invalidate(&dirty);
+                }
             }
             ended.store(true, Ordering::Release);
             invalidate(&dirty);
@@ -321,6 +352,12 @@ impl Session {
         let marks = self.prompts.lock().unwrap();
         if let Some(&row) = marks.iter().rev().find(|&&row| row < top) {
             term.scroll_display(alacritty_terminal::grid::Scroll::Delta((top - row) as i32));
+        }
+    }
+
+    pub fn set_visible(&self, on: bool) {
+        if self.visible.swap(on, Ordering::AcqRel) != on && on {
+            invalidate(&self.dirty)
         }
     }
 

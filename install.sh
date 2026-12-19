@@ -16,19 +16,23 @@ install -Dm644 assets/glass.svg "$icons/scalable/apps/glass.svg"
 install -Dm644 assets/glass.png "$icon"
 touch "$icons"
 mkdir -p "$apps"
-cat >"$apps/glass.desktop" <<DESKTOP
+write_launcher() {
+    cat >"$apps/$1.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=Glass
+Name=$2
 GenericName=Terminal Emulator
-Comment=Open a terminal window
-Exec="$bin"
+Comment=$3
+Exec="$bin"$4
 Icon=$icon
 Terminal=false
 Categories=System;TerminalEmulator;
 Keywords=terminal;shell;console;
-StartupWMClass=glass
+StartupWMClass=$1
 DESKTOP
+}
+write_launcher glass Glass "Open a terminal window" ""
+write_launcher glass-lite "Glass Lite" "Open a low-resource terminal window" " --lite"
 if command -v update-desktop-database >/dev/null; then
     update-desktop-database "$apps"
 fi
@@ -36,16 +40,17 @@ if ! command -v glass >/dev/null; then
     echo "Add $(dirname "$bin") to your PATH to run glass from the shell."
 fi
 
-# A desktop shortcut is optional on desktops that display files on the desktop.
-if [ "${1:-}" = "--desktop" ]; then
-    desktop=$(xdg-user-dir DESKTOP 2>/dev/null || printf '%s' "$HOME/Desktop")
-    if [ -n "$desktop" ] && [ "$desktop" != "$HOME" ]; then
-        shortcut="$desktop/glass.desktop"
-        if [ ! -e "$shortcut" ] || grep -Fqx "Exec=\"$bin\"" "$shortcut"; then
-            install -Dm755 "$apps/glass.desktop" "$shortcut"
+# Keep previous desktop installs up to date. Do not replace a custom shortcut.
+desktop=$(xdg-user-dir DESKTOP 2>/dev/null || printf '%s' "$HOME/Desktop")
+if [ -n "$desktop" ] && [ "$desktop" != "$HOME" ] &&
+   { [ "${1:-}" = "--desktop" ] || grep -Fqx "Exec=\"$bin\"" "$desktop/glass.desktop" 2>/dev/null; }; then
+    for id in glass glass-lite; do
+        shortcut="$desktop/$id.desktop"
+        if [ ! -e "$shortcut" ] || grep -Fqx "$(grep '^Exec=' "$apps/$id.desktop")" "$shortcut"; then
+            install -Dm755 "$apps/$id.desktop" "$shortcut"
             if command -v gio >/dev/null; then
-                gio set "$shortcut" metadata::trusted true || echo "Choose Allow Launching on the desktop shortcut."
+                gio set "$shortcut" metadata::trusted true || echo "Choose Allow Launching on $shortcut."
             fi
         fi
-    fi
+    done
 fi

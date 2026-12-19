@@ -608,17 +608,23 @@ impl App {
                     ]
                     .spacing(15),
                 ));
-                let mut budgets = vec![8, 16, 32, 64, 128, 256, 512, 1024];
-                if !budgets.contains(&c.scrollback.memory_mb) {
-                    budgets.push(c.scrollback.memory_mb);
+                let mut budgets = vec![1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024];
+                if !budgets.contains(&c.scrollback.budget()) {
+                    budgets.push(c.scrollback.budget());
                     budgets.sort_unstable()
                 }
                 fields = fields.push(group(
                     row![
-                        text("Scrollback per pane (MiB)").size(15).width(Fill),
-                        pick_list(budgets, Some(c.scrollback.memory_mb), move |n| edit(
+                        text(if *crate::runtime::LITE {
+                            "Lite scrollback per pane (MiB)"
+                        } else {
+                            "Scrollback per pane (MiB)"
+                        })
+                        .size(15)
+                        .width(Fill),
+                        pick_list(budgets, Some(c.scrollback.budget()), move |n| edit(
                             c,
-                            |cfg| cfg.scrollback.memory_mb = n
+                            |cfg| cfg.scrollback.set_budget(n)
                         ))
                         .text_size(14)
                     ]

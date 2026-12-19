@@ -48,8 +48,25 @@ section!(Motion {
 });
 section!(Scrollback {
     lines: usize = 10000,
-    memory_mb: usize = 64
+    memory_mb: usize = 64,
+    lite_memory_mb: usize = 8
 });
+impl Scrollback {
+    pub fn budget(&self) -> usize {
+        if *crate::runtime::LITE {
+            self.lite_memory_mb
+        } else {
+            self.memory_mb
+        }
+    }
+    pub fn set_budget(&mut self, mb: usize) {
+        if *crate::runtime::LITE {
+            self.lite_memory_mb = mb;
+        } else {
+            self.memory_mb = mb;
+        }
+    }
+}
 section!(Theme {
     name: String = "aurora".into(), automatic: bool = false, colors: Vec<String> = vec![]
 });
@@ -664,6 +681,13 @@ impl Config {
         }
         if !matches!(self.cursor.blink.as_str(), "fade" | "hard" | "off") {
             return Err(invalid("cursor", "blink", "must be fade, hard or off"));
+        }
+        if !(1..=4096).contains(&self.scrollback.lite_memory_mb) {
+            return Err(invalid(
+                "scrollback",
+                "lite_memory_mb",
+                "must be between 1 and 4096",
+            ));
         }
         if !(1..=4096).contains(&self.scrollback.memory_mb) {
             return Err(invalid(

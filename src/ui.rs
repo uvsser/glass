@@ -581,10 +581,14 @@ impl App {
             .width(Fill)
             .height(Fill)
             .style(move |_| {
-                surface(
-                    pal.background.scale_alpha(self.opacity()),
-                    cfg.window.radius,
-                )
+                if *runtime::LITE {
+                    container::background(pal.background)
+                } else {
+                    surface(
+                        pal.background.scale_alpha(self.opacity()),
+                        cfg.window.radius,
+                    )
+                }
             })
             .into()
     }

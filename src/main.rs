@@ -77,6 +77,7 @@ fn main() -> iced::Result {
             background_color: Color::TRANSPARENT,
             text_color: Color::WHITE,
         })
+        .executor::<runtime::Executor>()
         .subscription(Desktop::subscriptions)
         .run()
 }
@@ -149,6 +150,8 @@ enum Message {
     Custom(custom::Msg),
     Util(productivity::Msg),
     Tick,
+    NewWindow,
+    Minimized(bool),
     Exited(usize),
     Detach(usize),
     Begin(usize),
@@ -228,6 +231,8 @@ struct App {
     transition: Instant,
     progress: f32,
     focused: bool,
+    minimized: bool,
+    maintenance: bool,
     last_alert: Option<Instant>,
 }
 fn chord(key: &Key, m: keyboard::Modifiers) -> String {
@@ -249,10 +254,7 @@ fn chord(key: &Key, m: keyboard::Modifiers) -> String {
     }
 }
 impl App {
-    fn empty(window: window::Id) -> Self {
-        let loaded = Config::load();
-        let error = loaded.as_ref().err().cloned();
-        let cfg = loaded.unwrap_or_default();
+    fn empty(window: window::Id, cfg: Config, error: Option<String>) -> Self {
         Self {
             window,
             workspace: Default::default(),
@@ -280,13 +282,15 @@ impl App {
             quake: false,
             tab_slide: None,
             transition: Instant::now(),
-            progress: 0.,
+            progress: 1.,
             focused: true,
+            minimized: false,
+            maintenance: true,
             last_alert: None,
         }
     }
-    fn boot(window: window::Id) -> Self {
-        let mut app = Self::empty(window);
+    fn boot(window: window::Id, cfg: Config, error: Option<String>) -> Result<Self, String> {
+        let mut app = Self::empty(window, cfg, error);
         app.restore_workspace();
         if app.tabs.is_empty() {
             app.spawn(None, None);
@@ -296,10 +300,12 @@ impl App {
             app.spawn(None, None);
         }
         if app.tabs.is_empty() {
-            eprintln!("Glass: {:?}", app.error);
-            std::process::exit(1)
+            return Err(app
+                .error
+                .unwrap_or_else(|| "Could not start a shell".into()));
         }
-        app
+        app.sync_visibility();
+        Ok(app)
     }
     fn slide_progress(&self, start: Instant) -> f32 {
         (start.elapsed().as_secs_f32() / (self.cfg.motion.spring * 0.5).clamp(0.08, 0.32)).min(1.)
@@ -355,7 +361,7 @@ impl App {
             &p,
             self.cfg.scrollback.lines,
             self.cfg.osc52,
-            self.cfg.scrollback.memory_mb,
+            self.cfg.scrollback.budget(),
             self.cfg.glass_prompt,
         ) {
             Ok(session) => {
@@ -438,9 +444,10 @@ impl App {
             for shell in self.shells.values() {
                 shell
                     .session
-                    .configure(cfg.scrollback.lines, cfg.osc52, cfg.scrollback.memory_mb);
+                    .configure(cfg.scrollback.lines, cfg.osc52, cfg.scrollback.budget());
             }
         }
+        self.maintenance = true;
         self.cfg = cfg;
         self.refresh_hint();
         self.error = None;
@@ -460,13 +467,16 @@ impl App {
         }
         let mut tasks = vec![];
         let active = self.pane_id();
+        let mut refresh = false;
         for (&id, s) in &mut self.shells {
             if !s.session.dirty() {
                 continue;
             }
+            refresh |= active == id;
             let finished = s.session.command_finished();
             let long_job = s.info.since.is_some_and(|t| t.elapsed().as_secs() >= 10);
             if finished {
+                self.maintenance = true;
                 s.info.since = None;
                 s.info.status = if s.session.exit_status().is_some_and(|code| code != 0) {
                     "× "
@@ -531,7 +541,7 @@ impl App {
                 }
             }
         }
-        if self.shells[&active].info.since.is_none() {
+        if refresh && self.shells[&active].info.since.is_none() {
             self.refresh_hint();
         }
         Task::batch(tasks)
@@ -571,18 +581,7 @@ impl App {
                 ))));
             }
             "new_tab" => self.spawn(None, None),
-            "new_window" => {
-                match std::env::current_exe()
-                    .and_then(|exe| std::process::Command::new(exe).spawn())
-                {
-                    Ok(mut child) => {
-                        std::thread::spawn(move || {
-                            let _ = child.wait();
-                        });
-                    }
-                    Err(e) => self.error = Some(e.to_string()),
-                }
-            }
+            "new_window" => return Task::done(Message::NewWindow),
             "fullscreen" => {
                 return self.window_task(|id| {
                     window::mode(id)
@@ -675,11 +674,53 @@ impl App {
         }
         Task::none()
     }
+    fn sync_visibility(&self) {
+        let tab = &self.tabs[self.index];
+        let zoom = tab.panes.maximized();
+        for (&id, s) in &self.shells {
+            let visible = !self.minimized
+                && (self.panel == Some(Panel::Tabs)
+                    || tab
+                        .panes
+                        .iter()
+                        .any(|(p, v)| *v == id && zoom.is_none_or(|z| z == *p)));
+            s.session.set_visible(visible);
+        }
+    }
+
     fn update(&mut self, msg: Message) -> Task<Message> {
+        // Coalesce changes and stop the timer entirely when the session settles.
+        let changed = matches!(
+            &msg,
+            Message::CloseTab(_)
+                | Message::Close(_)
+                | Message::Exited(_)
+                | Message::Profile(_)
+                | Message::Submit
+                | Message::Split(_)
+                | Message::Pasted(..)
+                | Message::Change(_)
+                | Message::Active(true)
+                | Message::Util(productivity::Msg::Confirm | productivity::Msg::Use(_))
+                | Message::Key(Key::Named(Named::Enter), ..)
+        );
+        let was_zoomed = self.tabs[self.index].panes.maximized();
+        let suggestions = self.cfg.suggestions;
+        let old_panel = self.panel;
         let old_index = self.index;
         let before = self.pane_id();
         let was = self.terminal_focused();
         let task = self.handle(msg);
+        if changed || before != self.pane_id() || old_index != self.index {
+            self.maintenance = true;
+        }
+        if before != self.pane_id()
+            || old_panel != self.panel
+            || changed
+            || was_zoomed != self.tabs[self.index].panes.maximized()
+        {
+            self.sync_visibility();
+        }
         if before != self.pane_id() {
             self.refresh_hint()
         }
@@ -700,7 +741,12 @@ impl App {
                 self.active().session.focus(true)
             }
         }
-        Task::batch([task, self.sync_wallpaper()])
+        let history = if !suggestions && self.cfg.suggestions && self.util.history.is_empty() {
+            Self::read_history()
+        } else {
+            Task::none()
+        };
+        Task::batch([task, history, self.sync_wallpaper()])
     }
     fn handle(&mut self, msg: Message) -> Task<Message> {
         use Message::*;
@@ -708,6 +754,11 @@ impl App {
             Custom(m) => return self.custom_update(m),
             Util(m) => return self.tools_update(m),
             Tick => return self.tick(),
+            NewWindow => {}
+            Minimized(on) => {
+                self.minimized = on && !self.focused;
+                self.sync_visibility();
+            }
             Dark(on) => self.system_theme(on),
             Exited(id) => return self.close(id),
             Detach(_) => {}
@@ -729,10 +780,15 @@ impl App {
             Wake => return self.pump(),
             Active(on) => {
                 self.focused = on;
+                if on {
+                    self.minimized = false;
+                }
                 if !on {
                     self.resizing = false;
                     self.drag = None;
                     self.util.detach = false;
+                    return window::is_minimized(self.window)
+                        .and_then(|v| Task::done(Minimized(v)));
                 }
             }
             ResizeSettings(on) => self.resizing = on,
@@ -936,6 +992,7 @@ impl App {
                 }
             }
             PinTab(id) => {
+                self.maintenance = true;
                 self.panel = None;
                 if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
                     let active = self.tabs[self.index].id;
@@ -974,7 +1031,11 @@ impl App {
                     )
                 });
             }
-            Minimize => return self.window_task(|id| window::minimize(id, true)),
+            Minimize => {
+                self.minimized = true;
+                self.sync_visibility();
+                return window::minimize(self.window, true);
+            }
             Maximize => return self.window_task(window::toggle_maximize),
             Quit => return self.request_close(self.shells.keys().copied().collect(), true),
             Panel(p) => {

@@ -433,8 +433,23 @@ impl Widget<Message, Theme, Renderer> for Grid<'_> {
         let mut previous = Color::TRANSPARENT;
         let mut face = m.format.font;
         let mut next = None;
-        let flush = |renderer: &mut Renderer, run: &mut String, origin, face, fg| {
+        let flush = |renderer: &mut Renderer, run: &mut String, origin: Point, face, fg| {
             if !run.is_empty() {
+                // The software backend tests the clip rectangle for every run.
+                // Limit it to this row and allow overhang for italic glyphs.
+                let width = if run.is_ascii() {
+                    (run.len() as f32 + 0.5) * m.width
+                } else {
+                    clip.width + m.width
+                };
+                let region = Rectangle::new(
+                    Point::new(origin.x - 2., origin.y - 2.),
+                    Size::new(width + 4., m.height + 4.),
+                );
+                let Some(local) = clip.intersection(&region) else {
+                    run.clear();
+                    return;
+                };
                 renderer.fill_text(
                     Text {
                         font: face,
@@ -443,12 +458,12 @@ impl Widget<Message, Theme, Renderer> for Grid<'_> {
                         } else {
                             text::Shaping::Advanced
                         },
-                        bounds: Size::new(clip.width + m.width, m.height + 1.),
+                        bounds: Size::new(width, m.height + 1.),
                         ..m.format.with_content(std::mem::take(run))
                     },
                     origin,
                     fg,
-                    clip,
+                    local,
                 );
             }
         };

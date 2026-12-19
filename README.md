@@ -22,7 +22,7 @@ cd glass
 glass
 ```
 
-The first build downloads and compiles dependencies. The installer adds Glass to the applications menu and puts the command in `~/.cargo/bin` with a link in `~/.local/bin`. If your shell can't find it, run `~/.cargo/bin/glass`. Use `./install.sh --desktop` for an optional desktop shortcut.
+The first build downloads and compiles dependencies. The installer adds **Glass** and **Glass Lite** to the applications menu and puts the command in `~/.cargo/bin` with a link in `~/.local/bin`. If your shell can't find it, run `~/.cargo/bin/glass`. Use `./install.sh --desktop` to put both shortcuts on the desktop. On Xfce, choose **Allow Launching** if prompted.
 
 ### Updates
 
@@ -64,14 +64,20 @@ kali@lab:~/Projects$
 
 The prompt shows your user, host, and working directory. The prompt symbol turns red after a failed command. Root shells show `#`. The default Bash and Zsh profiles load your startup files without editing them. To keep your own prompt, turn off **Settings → Behavior → Glass prompt** and open a new tab.
 
-### Kali and virtual machines
+### Glass Lite on Kali and virtual machines
 
-Glass detects common VMs and uses software rendering, an opaque background, and reduced motion. It skips wallpaper and blur and groups rapid terminal output into fewer repaints. Try both modes if your VM has accelerated graphics.
+Open **Glass Lite** directly from the applications menu or desktop. Running `glass --lite` from another terminal returns control to your shell. You can close that terminal and keep using Lite.
+
+Glass automatically selects Lite on common virtual machines. Lite uses software rendering, skips transparency, wallpaper and animations, and refreshes less often during sustained output. Use `--full` to try GPU acceleration if your VM supports it.
 
 ```sh
 glass --lite    # Lower graphics load
 glass --full    # Normal rendering and appearance settings
 ```
+
+Lite defaults to an 8 MiB scrollback budget per pane. Full mode defaults to 64 MiB. Change the budget for the current mode in **Settings → Behavior**. The line limit also applies. The budget applies to stored terminal cells. The app and running commands use additional memory.
+
+New windows opened with **Ctrl+Shift+N** share the current process and mode. Hidden tabs keep running and collecting output. Git status refreshes after activity and when you return to a window.
 
 ### Keyboard shortcuts
 

@@ -157,7 +157,7 @@ impl Layout {
                     &p,
                     app.cfg.scrollback.lines,
                     app.cfg.osc52,
-                    app.cfg.scrollback.memory_mb,
+                    app.cfg.scrollback.budget(),
                     app.cfg.glass_prompt,
                 )?;
                 let id = app.next + shells.len();

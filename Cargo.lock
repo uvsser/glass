@@ -1167,13 +1167,14 @@ checksum = "151665d9be52f9bb40fc7966565d39666f2d1e69233571b71b87791c7e0528b3"
 
 [[package]]
 name = "glass"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "alacritty_terminal",
  "async-channel",
  "fontdb",
  "iced",
  "image",
+ "libc",
  "notify",
  "open",
  "portable-pty",

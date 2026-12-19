@@ -1,10 +1,11 @@
 [package]
 name = "glass"
-version = "0.6.2"
+version = "0.7.0"
 edition = "2024"
 license = "MIT"
 
 [dependencies]
+libc = "0.2"
 tempfile = "3"
 tokio = { version = "1", features = ["time"] }
 iced = { version="0.14", features=["tokio","advanced","svg","image-without-codecs"] }

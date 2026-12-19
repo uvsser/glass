@@ -19,7 +19,12 @@ fn open(cfg: &Config, size: Size) -> (window::Id, Task<Event>) {
         size,
         min_size: Some(Size::new(400., 280.)),
         platform_specific: window::settings::PlatformSpecific {
-            application_id: "glass".into(),
+            application_id: if *runtime::LITE {
+                "glass-lite"
+            } else {
+                "glass"
+            }
+            .into(),
             ..Default::default()
         },
         ..Default::default()
@@ -28,25 +33,40 @@ fn open(cfg: &Config, size: Size) -> (window::Id, Task<Event>) {
 }
 impl Desktop {
     pub fn boot() -> (Self, Task<Event>) {
-        let (id, task) = open(&Config::load().unwrap_or_default(), Size::new(960., 620.));
-        let mut app = App::boot(id);
+        let loaded = Config::load();
+        let error = loaded.as_ref().err().cloned();
+        let cfg = loaded.unwrap_or_default();
+        let (id, task) = open(&cfg, Size::new(960., 620.));
+        let mut app = App::boot(id, cfg, error).unwrap_or_else(|e| {
+            eprintln!("Glass: {e}");
+            std::process::exit(1)
+        });
         let wallpaper = app.sync_wallpaper().map(move |m| Event::One(id, m));
         let toggle = quick::listen();
+        let history = if app.cfg.suggestions {
+            App::read_history().map(Event::All)
+        } else {
+            Task::none()
+        };
         (
             Self(BTreeMap::from([(id, app)]), id),
-            Task::batch([
-                task,
-                wallpaper,
-                toggle,
-                theme(),
-                App::read_history().map(Event::All),
-            ]),
+            Task::batch([task, wallpaper, toggle, theme(), history]),
         )
     }
     pub fn title(&self, id: window::Id) -> String {
         self.0
             .get(&id)
-            .map(|a| format!("{} — Glass", a.tab_title(&a.tabs[a.index])))
+            .map(|a| {
+                format!(
+                    "{} — {}",
+                    a.tab_title(&a.tabs[a.index]),
+                    if *runtime::LITE {
+                        "Glass Lite"
+                    } else {
+                        "Glass"
+                    }
+                )
+            })
             .unwrap_or_default()
     }
     pub fn view(&self, id: window::Id) -> iced::Element<'_, Event> {
@@ -61,7 +81,6 @@ impl Desktop {
             window::close_events().map(Event::Closed),
             iced::system::theme_changes()
                 .map(|m| Event::All(Message::Dark(m != iced::theme::Mode::Light))),
-            iced::time::every(std::time::Duration::from_secs(1)).map(|_| Event::All(Message::Tick)),
             iced::event::listen_with(|event, status, id| {
                 let msg = match event {
                     iced::Event::Window(window::Event::CloseRequested) => Some(Message::Quit),
@@ -99,6 +118,12 @@ impl Desktop {
                 Some(Event::One(id, msg))
             }),
         ];
+        if self.0.values().any(|a| a.maintenance || a.util.running) {
+            subs.push(
+                iced::time::every(std::time::Duration::from_secs(1))
+                    .map(|_| Event::All(Message::Tick)),
+            );
+        }
         if self.0.values().any(|a| a.drag.is_some() || a.resizing) {
             subs.push(iced::event::listen_with(|event, _, id| {
                 let m = match event {
@@ -133,7 +158,7 @@ impl Desktop {
                     return Task::none();
                 };
                 if app.focused {
-                    return window::minimize(id, true);
+                    return Task::done(Event::One(id, Message::Minimize));
                 }
                 if std::env::var_os("WAYLAND_DISPLAY").is_none()
                     && std::env::var_os("WAYLAND_SOCKET").is_none()
@@ -146,8 +171,10 @@ impl Desktop {
                 let mut app = self.0.remove(&id).unwrap();
                 app.window = new;
                 app.fullscreen = false;
+                app.minimized = false;
                 app.util.reset_workers();
                 app.custom.reset_worker();
+                app.sync_visibility();
                 let wallpaper = app.sync_wallpaper().map(move |m| Event::One(new, m));
                 self.1 = new;
                 self.0.insert(new, app);
@@ -178,6 +205,21 @@ impl Desktop {
                 if matches!(m, Message::Active(true)) {
                     self.1 = id;
                 }
+                if matches!(m, Message::NewWindow) {
+                    a.commit_preview();
+                    let (new, task) = open(&a.cfg, Size::new(960., 620.));
+                    let mut dest = match App::boot(new, a.cfg.clone(), None) {
+                        Ok(app) => app,
+                        Err(error) => {
+                            a.error = Some(error);
+                            return Task::none();
+                        }
+                    };
+                    dest.util.history.clone_from(&a.util.history);
+                    let wallpaper = dest.sync_wallpaper().map(move |m| Event::One(new, m));
+                    self.0.insert(new, dest);
+                    return Task::batch([task, wallpaper]);
+                }
                 if let Message::Detach(tab) = m {
                     a.panel = None;
                     let Some(i) = a.tabs.iter().position(|t| t.id == tab) else {
@@ -188,7 +230,7 @@ impl Desktop {
                         return Task::none();
                     }
                     let (new, open) = open(&a.cfg, a.size);
-                    let mut dest = App::empty(new);
+                    let mut dest = App::empty(new, a.cfg.clone(), None);
                     let tab = a.tabs.remove(i);
                     if a.index > i || a.index == a.tabs.len() {
                         a.index -= 1
@@ -200,6 +242,9 @@ impl Desktop {
                     }
                     dest.tabs.push(tab);
                     dest.size = a.size;
+                    dest.sync_visibility();
+                    a.sync_visibility();
+                    a.maintenance = true;
                     dest.refresh_hint();
                     a.refresh_hint();
                     a.save_workspace();
@@ -220,18 +265,32 @@ fn theme() -> Task<Event> {
     iced::system::theme().map(|m| Event::All(Message::Dark(m != iced::theme::Mode::Light)))
 }
 
-// Collapse bursts into one repaint while leaving keyboard events immediate.
+// Show the first bytes immediately. Slow down only sustained bursts in Lite,
+// so an interactive prompt need not wait for the bulk output refresh interval.
 fn output_events() -> impl iced::futures::Stream<Item = ()> {
-    iced::futures::stream::unfold(tokio::time::Instant::now(), |next| async move {
+    use tokio::time::{Duration, Instant};
+    iced::futures::stream::unfold((Instant::now(), 0u8), |(next, burst)| async move {
         SIGNAL.1.recv().await.ok()?;
-        if next > tokio::time::Instant::now() {
+        let now = Instant::now();
+        let burst = if now > next + Duration::from_millis(12) {
+            0
+        } else {
+            burst.saturating_add(1)
+        };
+        if next > now {
             tokio::time::sleep_until(next).await;
             let _ = SIGNAL.1.try_recv();
         }
+        let interval = if *runtime::LITE && burst >= 6 {
+            56
+        } else if *runtime::LITE {
+            24
+        } else {
+            16
+        };
         Some((
             (),
-            tokio::time::Instant::now()
-                + std::time::Duration::from_millis(if *runtime::LITE { 32 } else { 8 }),
+            (Instant::now() + Duration::from_millis(interval), burst),
         ))
     })
 }

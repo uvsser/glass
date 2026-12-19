@@ -39,6 +39,11 @@ Categories=System;TerminalEmulator;
 Keywords=terminal;shell;console;
 StartupWMClass=glass
 DESKTOP
+sed -e 's/^Name=Glass$/Name=Glass Lite/' \
+    -e 's/^Comment=.*/Comment=Open a low-resource terminal window/' \
+    -e 's/^Exec=glass$/Exec=glass --lite/' \
+    -e 's/^StartupWMClass=glass$/StartupWMClass=glass-lite/' \
+    "$share/applications/glass.desktop" >"$share/applications/glass-lite.desktop"
 
 if [ "$format" != deb ]; then
     name="glass-$version-linux-$(uname -m)"

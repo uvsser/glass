@@ -1,4 +1,9 @@
-use std::{env, fs, process::Command, sync::LazyLock};
+use std::{
+    env, fs,
+    io::IsTerminal,
+    process::{Command, Stdio},
+    sync::LazyLock,
+};
 
 pub static LITE: LazyLock<bool> = LazyLock::new(|| {
     match env::args().nth(1).as_deref() {
@@ -42,6 +47,41 @@ pub fn init() {
             std::process::exit(0)
         }
         _ => {}
+    }
+    // Leave the launching shell's session before opening windows or spawning PTYs.
+    // A desktop launcher has no terminal and can run Glass directly.
+    if *LITE
+        && (std::io::stdin().is_terminal()
+            || std::io::stdout().is_terminal()
+            || std::io::stderr().is_terminal())
+    {
+        let mut child = Command::new(env::current_exe().expect("Glass executable"));
+        child
+            .arg("--lite")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if env::var_os("ICED_BACKEND").is_none() {
+            child
+                .env("ICED_BACKEND", "tiny-skia")
+                .env("GLASS_AUTO_BACKEND", "1");
+        }
+        // SAFETY: setsid is async-signal-safe and the closure never allocates.
+        unsafe {
+            child.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        match child.spawn() {
+            Ok(_) => std::process::exit(0),
+            Err(err) => {
+                eprintln!("Could not launch Glass Lite. {err}");
+                std::process::exit(1)
+            }
+        }
     }
     // Select the backend before any graphics or worker threads start.
     if *LITE && env::var_os("ICED_BACKEND").is_none() {
@@ -167,4 +207,25 @@ fn update(install: bool) -> Result<(), String> {
     }
     println!("Installed Glass {latest}. Open a new window to use it.");
     Ok(())
+}
+
+pub struct Executor(tokio::runtime::Runtime);
+impl iced::Executor for Executor {
+    fn new() -> std::io::Result<Self> {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(if *LITE { 1 } else { 2 })
+            .enable_all()
+            .build()
+            .map(Self)
+    }
+    fn spawn(&self, future: impl Future<Output = ()> + Send + 'static) {
+        self.0.spawn(future);
+    }
+    fn block_on<T>(&self, future: impl Future<Output = T>) -> T {
+        self.0.block_on(future)
+    }
+    fn enter<R>(&self, f: impl FnOnce() -> R) -> R {
+        let _guard = self.0.enter();
+        f()
+    }
 }
