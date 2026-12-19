@@ -105,6 +105,7 @@ enum Panel {
     Menu,
     Tabs,
     About,
+    Context(f32, f32),
     TabMenu(usize, usize),
     Rename(usize),
 }
@@ -304,7 +305,11 @@ impl App {
         (start.elapsed().as_secs_f32() / (self.cfg.motion.spring * 0.5).clamp(0.08, 0.32)).min(1.)
     }
     fn terminal_focused(&self) -> bool {
-        self.focused && matches!(self.panel, None | Some(Panel::Menu | Panel::TabMenu(..)))
+        self.focused
+            && matches!(
+                self.panel,
+                None | Some(Panel::Menu | Panel::Context(..) | Panel::TabMenu(..))
+            )
     }
     fn settings_size(&self) -> Size {
         let available = Size::new(
@@ -618,6 +623,23 @@ impl App {
             "command_palette" => return self.handle(Message::Panel(Some(Panel::Palette))),
             "previous_prompt" => self.active().session.previous_prompt(),
             "search" => return self.handle(Message::Panel(Some(Panel::Search))),
+            "select_all" => {
+                use alacritty_terminal::{
+                    grid::Dimensions,
+                    index::{Column, Point},
+                };
+                let mut term = self.active().session.term.lock().unwrap();
+                let mut selection = Selection::new(
+                    SelectionType::Simple,
+                    Point::new(term.topmost_line(), Column(0)),
+                    Side::Left,
+                );
+                selection.update(
+                    Point::new(term.bottommost_line(), term.last_column()),
+                    Side::Right,
+                );
+                term.selection = Some(selection);
+            }
             "copy" => {
                 if let Some(t) = self
                     .active()
@@ -814,7 +836,10 @@ impl App {
                 }
                 if k == N(Named::Tab)
                     && self.panel.is_some()
-                    && !matches!(self.panel, Some(crate::Panel::Menu))
+                    && !matches!(
+                        self.panel,
+                        Some(crate::Panel::Menu | crate::Panel::Context(..))
+                    )
                     && self.bind.is_none()
                 {
                     return if m.shift() {
@@ -843,7 +868,10 @@ impl App {
                     self.bind = None;
                     return self.handle(Change(Box::new(cfg)));
                 }
-                if self.panel == Some(crate::Panel::Menu) {
+                if matches!(
+                    self.panel,
+                    Some(crate::Panel::Menu | crate::Panel::Context(..))
+                ) {
                     if matches!(
                         k,
                         N(Named::Control | Named::Shift | Named::Alt | Named::Super)

@@ -59,10 +59,10 @@ Launch **Glass** from the applications menu or type `glass`. Press **F10** for t
 ### The Glass prompt
 
 ```text
-◇ kali@lab · ~/Projects $
+kali@lab:~/Projects$
 ```
 
-The prompt shows your user, host, and working directory. The diamond and prompt symbol turn red after a failed command. Root shells show `#`. The default Bash and Zsh profiles load your startup files without editing them. To keep your own prompt, turn off **Settings → Behavior → Glass prompt** and open a new tab.
+The prompt shows your user, host, and working directory. The prompt symbol turns red after a failed command. Root shells show `#`. The default Bash and Zsh profiles load your startup files without editing them. To keep your own prompt, turn off **Settings → Behavior → Glass prompt** and open a new tab.
 
 ### Kali and virtual machines
 
@@ -91,6 +91,8 @@ glass --full    # Normal rendering and appearance settings
 | View or change shortcuts | Ctrl+Shift+/ |
 
 ### Everyday workflows
+
+Right-click inside a pane for **Copy**, **Paste**, and **Select all**. Select text to enable Copy. In apps that capture mouse clicks, use Shift+right-click. Copy and Paste are also available under F10.
 
 - **Tabs** — Drag a tab sideways to reorder it or down to detach it. Double-click its title to rename it. Right-click for more actions.
 - **Workspaces** — Glass restores tabs, pins, directories, and splits in fresh shells. It never replays commands or reconnects SSH. Change this in **Settings → Behavior**.

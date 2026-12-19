@@ -403,10 +403,15 @@ impl App {
                     | super::Panel::Tabs
                     | super::Panel::About
                     | super::Panel::Menu
+                    | super::Panel::Context(..)
             )
         ) {
             let dropdown = self.panel == Some(super::Panel::Menu);
-            let shade = if dropdown { 0. } else { 0.26 };
+            let shade = if dropdown || matches!(self.panel, Some(super::Panel::Context(..))) {
+                0.
+            } else {
+                0.26
+            };
             layers = layers.push(opaque(
                 mouse_area(
                     container(space())
@@ -414,11 +419,31 @@ impl App {
                         .height(Fill)
                         .style(move |_| container::background(Color::BLACK.scale_alpha(shade))),
                 )
-                .on_press(Panel(None)),
+                .on_press(Panel(None))
+                .on_right_press(Panel(None)),
             ));
             let sheet = |_: &iced::Theme| surface(PANEL, 18.);
             let lift = offset * 15.;
-            if dropdown {
+            if let Some(super::Panel::Context(x, y)) = self.panel {
+                let items = column![
+                    self.edit_item("copy"),
+                    self.edit_item("paste"),
+                    rule::horizontal(1),
+                    self.edit_item("select_all")
+                ]
+                .spacing(3);
+                let menu = container(items)
+                    .padding(7)
+                    .width(234)
+                    .style(|_| surface(PANEL, 12.));
+                layers = layers.push(
+                    container(opaque(menu)).padding(
+                        iced::Padding::default()
+                            .left(x.min(self.size.width - 244.).max(6.))
+                            .top(y.min(self.size.height - 138.).max(6.)),
+                    ),
+                );
+            } else if dropdown {
                 let menu = container(scrollable(
                     self.menu()
                         .padding(iced::Padding::default().left(10.).right(15.)),
@@ -563,9 +588,52 @@ impl App {
             })
             .into()
     }
+    fn edit_item(&self, name: &'static str) -> Element<'_, Message> {
+        let enabled = name != "copy"
+            || self
+                .active()
+                .session
+                .term
+                .lock()
+                .unwrap()
+                .selection
+                .as_ref()
+                .is_some_and(|s| !s.is_empty());
+        let color = if enabled {
+            MUTED
+        } else {
+            MUTED.scale_alpha(0.45)
+        };
+        let key = self
+            .cfg
+            .keybindings
+            .get(name)
+            .map(|s| s.to_owned())
+            .unwrap_or_default();
+        button(
+            row![
+                icon(name, color),
+                text(label(name))
+                    .color(if enabled { TEXT } else { color })
+                    .size(14),
+                space().width(Fill),
+                text(key).size(12).color(color)
+            ]
+            .spacing(9)
+            .align_y(Center),
+        )
+        .on_press_maybe(enabled.then(|| Action(name.into())))
+        .width(Fill)
+        .style(tint(BLUE, false))
+        .padding([7, 6])
+        .into()
+    }
     fn menu(&self) -> Column<'_, Message> {
         let a = BLUE;
         let mut list = column![
+            self.edit_item("copy"),
+            self.edit_item("paste"),
+            rule::horizontal(1),
             row![
                 button(
                     row![icon("zoom", a), text("Magnifier").size(14)]

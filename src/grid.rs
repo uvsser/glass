@@ -803,6 +803,12 @@ impl Grid<'_> {
                         _ => SelectionType::Simple,
                     };
                     term.selection = Some(Selection::new(kind, cell, side));
+                } else if button == Button::Right {
+                    state.held = None;
+                    shell.publish(Message::Panel(Some(crate::Panel::Context(
+                        bounds.x + pos.x,
+                        bounds.y + pos.y,
+                    ))));
                 } else if button == Button::Middle {
                     shell.publish(Message::Primary(self.id))
                 }

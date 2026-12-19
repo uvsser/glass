@@ -19,9 +19,9 @@ pub fn setup(cmd: &mut CommandBuilder, program: &str) -> io::Result<Option<TempD
 __glass_line() {
     local code=$?
     printf '\033]133;D;%s\007\033]133;A\007' "$code"
-    local mark=80
-    (( code == 0 )) || mark=203
-    PS1='\[\e[38;5;'${mark}'m\]◇\[\e[0m\] \[\e[1;38;5;111m\]\u\[\e[0;38;5;245m\]@\[\e[38;5;117m\]\h \[\e[38;5;245m\]· \[\e[38;5;147m\]\w \[\e[38;5;'${mark}'m\]\$\[\e[0m\] '
+    local mark=0
+    (( code == 0 )) || mark=31
+    PS1='\[\e[32m\]\u@\h\[\e[0m\]:\[\e[34m\]\w\[\e['${mark}'m\]\$\[\e[0m\] '
     return "$code"
 }
 PROMPT_COMMAND=(__glass_line "${PROMPT_COMMAND[@]}")
@@ -58,7 +58,7 @@ unset _glass_home _glass_rc
 __glass_line() {
     local code=$?
     printf '\033]133;D;%s\007\033]133;A\007' "$code"
-    PROMPT='%(?.%F{80}.%F{203})◇%f %B%F{111}%n%b%F{245}@%F{117}%m %F{245}· %F{147}%~ %(?.%F{80}.%F{203})%(!.#.$)%f '
+    PROMPT='%F{green}%n@%m%f:%F{blue}%~%f%(?..%F{red})%(!.#.$)%f '
     return 0
 }
 precmd_functions=(__glass_line ${precmd_functions:#__glass_line})
