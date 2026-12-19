@@ -599,6 +599,7 @@ impl App {
             6 => {
                 fields = fields.push(group(
                     column![
+                        toggle!("Glass prompt in new Bash and Zsh tabs", glass_prompt),
                         toggle!("Restore session on startup", restore_session),
                         toggle!("Suggest commands from shell history", suggestions),
                         toggle!("Show Git branch and changes", git_status),

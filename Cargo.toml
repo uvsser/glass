@@ -1,9 +1,11 @@
 [package]
 name = "glass"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 
 [dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["time"] }
 iced = { version="0.14", features=["tokio","advanced","svg","image-without-codecs"] }
 alacritty_terminal = "0.25.1"
 portable-pty = "0.9"

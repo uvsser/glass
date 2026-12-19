@@ -158,6 +158,7 @@ impl Layout {
                     app.cfg.scrollback.lines,
                     app.cfg.osc52,
                     app.cfg.scrollback.memory_mb,
+                    app.cfg.glass_prompt,
                 )?;
                 let id = app.next + shells.len();
                 if focused {

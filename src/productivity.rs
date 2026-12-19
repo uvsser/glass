@@ -408,7 +408,7 @@ impl App {
             }
         }
         let t = &mut self.tabs[self.index];
-        if self.cfg.motion.reduce {
+        if self.cfg.reduced() {
             t.panes.resize(e.split, e.ratio)
         } else if let Some(r) = ratio(t.panes.layout(), e.split) {
             self.util.split = Some((t.id, e.split, r, e.ratio, Instant::now()));
@@ -419,7 +419,7 @@ impl App {
         if self
             .util
             .closed
-            .is_some_and(|(_, t)| self.slide_progress(t) >= 1. || self.cfg.motion.reduce)
+            .is_some_and(|(_, t)| self.slide_progress(t) >= 1. || self.cfg.reduced())
         {
             self.util.closed = None
         }

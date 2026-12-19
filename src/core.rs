@@ -62,6 +62,7 @@ fn invalidate(dirty: &AtomicBool) {
 }
 
 pub struct Session {
+    _prompt: Option<tempfile::TempDir>,
     pub term: Arc<Mutex<Term<Listener>>>,
     master: Box<dyn MasterPty + Send>,
     child: Option<Box<dyn Child + Send + Sync>>,
@@ -100,6 +101,7 @@ impl Session {
         lines: usize,
         osc52: bool,
         memory_mb: usize,
+        glass_prompt: bool,
     ) -> Result<Self, String> {
         let size = PtySize::default();
         let pair = native_pty_system()
@@ -110,6 +112,10 @@ impl Session {
         let mut cmd = CommandBuilder::new(&profile.command);
         cmd.args(&profile.args);
         cmd.env("TERM", "xterm-256color");
+        if std::env::var_os("GLASS_AUTO_BACKEND").is_some() {
+            cmd.env_remove("GLASS_AUTO_BACKEND");
+            cmd.env_remove("ICED_BACKEND");
+        }
         cmd.env("COLORTERM", "truecolor");
         for (name, value) in &profile.env {
             cmd.env(name, value);
@@ -123,6 +129,11 @@ impl Session {
                 cmd.cwd(path);
             }
         }
+        let _prompt = if glass_prompt && profile.args.is_empty() {
+            crate::prompt::setup(&mut cmd, &profile.command).map_err(|e| e.to_string())?
+        } else {
+            None
+        };
         let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
         drop(pair.slave);
 
@@ -140,6 +151,7 @@ impl Session {
         let finished = Arc::new(AtomicBool::new(false));
         let status = Arc::new(Mutex::new(None));
         let session = Self {
+            _prompt,
             status: status.clone(),
             history: std::cell::Cell::new((lines, osc52, memory_mb)),
             direct_command: !is_shell(profile),

@@ -181,7 +181,7 @@ impl Grid<'_> {
         let Some((delta, start)) = state.easing else {
             return 0.;
         };
-        if self.config.motion.reduce || !self.config.motion.smooth_scroll {
+        if self.config.reduced() || !self.config.motion.smooth_scroll {
             return 0.;
         }
         let duration = (self.config.motion.spring * 0.35).clamp(0.05, 0.35);
@@ -289,7 +289,7 @@ impl Widget<Message, Theme, Renderer> for Grid<'_> {
                 } else {
                     now.saturating_duration_since(start).as_secs_f32()
                 };
-                if !self.config.motion.reduce {
+                if !self.config.reduced() {
                     if self.config.cursor.glide && (from != target || target != to) && age < 0.12 {
                         shell.request_redraw();
                     } else if self.config.cursor.blink != "off" && age < 4.0 {
@@ -587,7 +587,7 @@ impl Widget<Message, Theme, Renderer> for Grid<'_> {
             let t = start.elapsed().as_secs_f32();
             let mut pos = to;
             let mut alpha = 1.;
-            if !self.config.motion.reduce {
+            if !self.config.reduced() {
                 if self.config.cursor.glide && t < 0.12 {
                     pos = to + (from - to) * (1. - t / 0.12).powi(3);
                 }

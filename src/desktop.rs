@@ -12,9 +12,9 @@ fn open(cfg: &Config, size: Size) -> (window::Id, Task<Event>) {
     let (id, open) = window::open(window::Settings {
         exit_on_close_request: false,
         icon: controls::window_icon(),
-        transparent: true,
+        transparent: !*runtime::LITE,
         resizable: true,
-        blur: cfg.window.blur > 0.,
+        blur: !*runtime::LITE && cfg.window.blur > 0.,
         decorations: cfg.window.decorations == "native",
         size,
         min_size: Some(Size::new(400., 280.)),
@@ -57,7 +57,7 @@ impl Desktop {
     }
     pub fn subscriptions(&self) -> Subscription<Event> {
         let mut subs = vec![
-            Subscription::run(|| SIGNAL.1.clone()).map(|_| Event::All(Message::Wake)),
+            Subscription::run(output_events).map(|_| Event::All(Message::Wake)),
             window::close_events().map(Event::Closed),
             iced::system::theme_changes()
                 .map(|m| Event::All(Message::Dark(m != iced::theme::Mode::Light))),
@@ -218,4 +218,20 @@ impl Desktop {
 }
 fn theme() -> Task<Event> {
     iced::system::theme().map(|m| Event::All(Message::Dark(m != iced::theme::Mode::Light)))
+}
+
+// Collapse bursts into one repaint while leaving keyboard events immediate.
+fn output_events() -> impl iced::futures::Stream<Item = ()> {
+    iced::futures::stream::unfold(tokio::time::Instant::now(), |next| async move {
+        SIGNAL.1.recv().await.ok()?;
+        if next > tokio::time::Instant::now() {
+            tokio::time::sleep_until(next).await;
+            let _ = SIGNAL.1.try_recv();
+        }
+        Some((
+            (),
+            tokio::time::Instant::now()
+                + std::time::Duration::from_millis(if *runtime::LITE { 32 } else { 8 }),
+        ))
+    })
 }

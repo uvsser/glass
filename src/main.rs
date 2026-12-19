@@ -3,7 +3,9 @@ mod custom;
 mod desktop;
 mod history;
 mod productivity;
+mod prompt;
 mod quick;
+mod runtime;
 mod workspace;
 use desktop::Desktop;
 mod controls;
@@ -57,6 +59,7 @@ fn main() -> iced::Result {
     if quick::toggle_existing() {
         return Ok(());
     }
+    runtime::init();
     fonts::init();
     iced::daemon(Desktop::boot, Desktop::update, Desktop::view)
         .title(|d: &Desktop, id| d.title(id))
@@ -348,6 +351,7 @@ impl App {
             self.cfg.scrollback.lines,
             self.cfg.osc52,
             self.cfg.scrollback.memory_mb,
+            self.cfg.glass_prompt,
         ) {
             Ok(session) => {
                 let id = self.next;
@@ -456,6 +460,7 @@ impl App {
                 continue;
             }
             let finished = s.session.command_finished();
+            let long_job = s.info.since.is_some_and(|t| t.elapsed().as_secs() >= 10);
             if finished {
                 s.info.since = None;
                 s.info.status = if s.session.exit_status().is_some_and(|code| code != 0) {
@@ -465,6 +470,7 @@ impl App {
                 };
             }
             if finished
+                && long_job
                 && (!self.focused || active != id)
                 && self.last_alert.is_none_or(|t| t.elapsed().as_secs() >= 1)
             {
@@ -655,7 +661,7 @@ impl App {
         if before != self.pane_id() {
             self.refresh_hint()
         }
-        if old_index != self.index && !self.cfg.motion.reduce {
+        if old_index != self.index && !self.cfg.reduced() {
             self.tab_slide = Some((old_index, Instant::now()));
         }
         if let Some(Panel::Rename(id) | Panel::TabMenu(id, _)) = self.panel
@@ -744,7 +750,7 @@ impl App {
                 {
                     self.tab_slide = None;
                 }
-                self.progress = if self.cfg.motion.reduce {
+                self.progress = if self.cfg.reduced() {
                     1.
                 } else {
                     (self.transition.elapsed().as_secs_f32() / self.cfg.motion.spring.max(0.05))
@@ -953,7 +959,7 @@ impl App {
                 self.query.clear();
                 self.bind = None;
                 self.transition = Instant::now();
-                self.progress = if self.cfg.motion.reduce { 1. } else { 0. };
+                self.progress = if self.cfg.reduced() { 1. } else { 0. };
                 if let Some(crate::Panel::Rename(id)) = p
                     && let Some(tab) = self.tabs.iter().find(|t| t.id == id)
                 {

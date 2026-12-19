@@ -72,6 +72,9 @@ impl App {
     }
 
     pub fn opacity(&self) -> f32 {
+        if *crate::runtime::LITE {
+            return 1.;
+        }
         let w = &self.cfg.window;
         let opacity = if w.adaptive && self.focused {
             w.opacity.max(0.92)
@@ -115,6 +118,9 @@ impl App {
 
     // Keep one worker in flight. Rapid slider changes only queue the latest blur.
     pub fn sync_wallpaper(&mut self) -> Task<Message> {
+        if *crate::runtime::LITE {
+            return Task::none();
+        }
         let w = &self.cfg.window;
         let state = &mut self.custom;
         if state.loading

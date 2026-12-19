@@ -204,7 +204,7 @@ impl App {
             ))));
             if let Some((at, t)) = self.util.closed
                 && at == i
-                && !cfg.motion.reduce
+                && !cfg.reduced()
             {
                 tabs = tabs.push(space().width(tab_width * (1. - self.slide_progress(t)).powi(3)))
             }
@@ -388,7 +388,7 @@ impl App {
         let mut layers = stack![self.wallpaper(), body];
 
         let t = self.progress;
-        let offset = if t >= 1. || cfg.motion.reduce {
+        let offset = if t >= 1. || cfg.reduced() {
             0.
         } else {
             (-6. * t).exp() * (8. * t).cos()

@@ -145,6 +145,7 @@ fn shortcuts() -> BTreeMap<String, String> {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
+    pub glass_prompt: bool,
     pub suggestions: bool,
     pub git_status: bool,
     pub restore_session: bool,
@@ -166,6 +167,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            glass_prompt: true,
             suggestions: true,
             git_status: true,
             restore_session: true,
@@ -484,6 +486,9 @@ fn create(path: &Path, text: &str) -> Result<(), String> {
 }
 
 impl Config {
+    pub fn reduced(&self) -> bool {
+        self.motion.reduce || *crate::runtime::LITE
+    }
     pub fn themes(&self) -> impl Iterator<Item = &String> {
         self.palettes.keys()
     }

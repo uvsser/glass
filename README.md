@@ -1,87 +1,101 @@
 # Glass
 
-Glass is a Linux terminal with translucent windows, tabs, resizable split panes, scrollback search, and live TOML settings. It runs your installed shell on Wayland or X11.
+Glass is a Linux terminal for Wayland and X11. Organize shells in tabs and split panes, search command history, and reopen your workspace after a restart. Glass can use translucent backgrounds on a desktop or run in a lightweight mode for virtual machines.
 
-## Install and run
+## Installation
 
-Use a Linux desktop with a C compiler and linker, Git, and current stable Rust with Cargo. On Ubuntu or Debian, install the build tools with `sudo apt install build-essential git`. If you need Rust, follow the [rustup instructions](https://rustup.rs/) and open a new terminal.
+### First install
 
-Clone the private repository using a GitHub account with access. If you use the GitHub CLI, run `gh auth login` first.
+You need access to the private [Glass repository](https://github.com/uvsser/glass), a current stable Rust toolchain with Cargo, Git, and the GitHub CLI. On Kali, Debian, or Ubuntu, install the build tools first.
 
 ```sh
+sudo apt update
+sudo apt install build-essential git gh
+```
+
+Install [Rust with rustup](https://rustup.rs/) if needed. Open a new terminal, then run the following as your normal user.
+
+```sh
+gh auth login
 gh repo clone uvsser/glass
 cd glass
 ./install.sh
 glass
 ```
 
-You can also clone with `git clone https://github.com/uvsser/glass.git`. The installer updates Glass for your account, adds its icon and launcher to the applications menu, and makes the executable available in `~/.cargo/bin` and `~/.local/bin` by default. Run `./install.sh --desktop` to also place a Glass shortcut on desktops that support icons. Open **Glass** from the app launcher or type `glass` in any directory. If neither folder is on your PATH, run `~/.cargo/bin/glass`.
+The first build downloads and compiles dependencies. The installer adds Glass to the applications menu and puts the command in `~/.cargo/bin` with a link in `~/.local/bin`. If your shell can't find it, run `~/.cargo/bin/glass`. Use `./install.sh --desktop` for an optional desktop shortcut.
 
-To run directly from the checkout without installing, use `cargo run --locked --release`. The first build downloads and compiles the dependencies.
+### Updates
 
-If the graphics driver reports an invalid surface or you are using a virtual display, try software rendering with `ICED_BACKEND=tiny-skia glass`. Background blur depends on your compositor. Change opacity in Settings if text is hard to read.
+**Already on 0.5 or earlier?** Run this once inside your existing Glass checkout to get the updater.
 
-## First launch
+```sh
+git pull --ff-only
+./install.sh
+```
 
-Glass creates `~/.config/glass/config.toml` under the standard config directory and detects installed shells. If set, `XDG_CONFIG_HOME` replaces `~/.config`. Open Settings to customize fonts, themes, profiles, motion, and shortcuts. Restart Glass after changing window decorations or compositor blur.
+From 0.6 onward, run these commands from any directory.
 
-| Shortcut | Action |
+```sh
+glass --version        # Show the installed version
+glass --check-update   # Check GitHub without installing
+glass --update         # Build and install a newer version
+```
+
+Keep Rust and the GitHub CLI installed and signed in. Glass checks the version in `Cargo.toml` on `main`, downloads that same revision into a temporary directory, and runs the installer. Build files are cached in `~/.cache/glass/build` by default. Your checkout stays untouched. Launch Glass again to use the update.
+
+<details>
+<summary>Debian packages and portable builds</summary>
+
+Run `./package.sh deb` with `dpkg-dev` installed, or `./package.sh portable` for a tar archive. Find the output in `target/packages/`. Install a local Debian package with `sudo apt install ./path/to/file.deb`, or extract the archive and run `bin/glass`. Build on the target distribution for compatible system libraries.
+
+The built-in updater supports per-user installations made with `./install.sh`. Replace packaged builds with a newer package. Glass has no hosted APT repository.
+
+</details>
+
+## Usage
+
+Launch **Glass** from the applications menu or type `glass`. Press **F10** for the menu and **Ctrl+,** for Settings.
+
+### The Glass prompt
+
+```text
+◇ kali@lab · ~/Projects $
+```
+
+The prompt shows your user, host, and working directory. The diamond and prompt symbol turn red after a failed command. Root shells show `#`. The default Bash and Zsh profiles load your startup files without editing them. To keep your own prompt, turn off **Settings → Behavior → Glass prompt** and open a new tab.
+
+### Kali and virtual machines
+
+Glass detects common VMs and uses software rendering, an opaque background, and reduced motion. It skips wallpaper and blur and groups rapid terminal output into fewer repaints. Try both modes if your VM has accelerated graphics.
+
+```sh
+glass --lite    # Lower graphics load
+glass --full    # Normal rendering and appearance settings
+```
+
+### Keyboard shortcuts
+
+| Action | Shortcut |
 | --- | --- |
-| F10 | Open the menu |
-| F11 | Toggle full screen |
-| Ctrl+, | Open settings |
-| Ctrl+Shift+N | Open a new window |
-| Ctrl+Shift+A | Show open tabs with live previews |
-| Ctrl+Shift+P | Pin or unpin the active tab |
-| Ctrl+Shift+R | Rename the active tab |
-| Ctrl+Shift+M | Magnify the text under the pointer |
-| Ctrl++ / Ctrl+− / Ctrl+0 | Increase, decrease, or reset font size |
-| Ctrl+Shift+/ | View or rebind shortcuts |
-| Ctrl+K | Open the command palette |
-| Ctrl+Shift+T / W | Open a tab / close the focused pane |
-| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
-| Ctrl+Shift+D / E | Split right / below |
-| Ctrl+Shift+O | Focus the next pane |
-| Ctrl+Shift+C / V | Copy / paste |
-| Ctrl+Shift+F | Search scrollback, with Aa for case and .* for regex |
-| Ctrl+Alt+P | Open Tools |
-| Ctrl+Shift+H | Search saved shell history |
-| Ctrl+Shift+J | Manage command snippets |
-| Ctrl+Shift+S | Manage SSH destinations |
-| Ctrl+Alt+D | Detach a tab into a new window |
-| Ctrl+Shift+Z | Zoom or restore the focused pane |
-| Ctrl+Shift+B | Broadcast input to all panes in this tab |
-| Ctrl+Shift+F11 | Toggle Zen mode |
-| Esc | Dismiss a panel or leave Zen mode |
+| New tab / window | Ctrl+Shift+T / Ctrl+Shift+N |
+| Close focused pane or tab | Ctrl+Shift+W |
+| Show open tabs | Ctrl+Shift+A |
+| Pin / rename tab | Ctrl+Shift+P / Ctrl+Shift+R |
+| Split right / below | Ctrl+Shift+D / Ctrl+Shift+E |
+| Focus next pane / zoom pane | Ctrl+Shift+O / Ctrl+Shift+Z |
+| Copy / paste | Ctrl+Shift+C / Ctrl+Shift+V |
+| Increase / decrease / reset text size | Ctrl++ / Ctrl+− / Ctrl+0 |
+| Search output / history | Ctrl+Shift+F / Ctrl+Shift+H |
+| Command palette / Tools | Ctrl+K / Ctrl+Alt+P |
+| Full screen / Zen mode | F11 / Ctrl+Shift+F11 |
+| View or change shortcuts | Ctrl+Shift+/ |
 
-Right-click a tab to pin or rename it. Double-click its title to rename quickly. Save an empty name to restore the shell title. Drag tabs to reorder within the pinned or unpinned group. Drag below the bar to detach a tab with its running jobs. Glass checks for active processes before closing panes, tabs, and windows.
+### Everyday workflows
 
-Drag any edge or corner to resize the window. Settings follows the window size. Drag its lower-right grip to adjust it or use the expand button beside Close. The menu keeps the terminal focused, so typing dismisses the menu and goes directly to your shell. Double-click the empty title bar to maximize or restore it. Press Esc to turn off the magnifier.
-
-Under **Settings → Text & cursor**, select an installed monospace family or import a TTF, OTF, or TTC file. Imported fonts are private to Glass. **Settings → Themes** includes 13 palettes and lets you import or export Glass theme files. You can also drop a font or theme onto its settings page. The file picker uses the desktop portal or Zenity.
-
-## Workspaces and tools
-
-Glass saves each window in a separate slot under `$XDG_STATE_HOME/glass` (usually `~/.local/state/glass`). Open another window to recover another slot. Snapshots update every three seconds and on normal window close. They restore names, pins, directories, and split layouts in fresh local shells. They do not replay commands, restart jobs, reconnect SSH, or save output. Disable restoration under **Settings → Behavior**. This page also controls the per-pane scrollback budget, Git status, clipboard behavior, and command suggestions.
-
-Use **F10 → Tools** to manage SSH destinations and snippets. Enter an OpenSSH alias or `user@host` and click its saved row to connect in a new tab. Configure ports, keys, and jump hosts in your SSH config. Glass stores destinations and snippets in plain text in `tools.toml` beside its settings. Keep secrets out of snippets.
-
-Search reads recent Bash, Zsh, and Fish history files. Commands appear after the shell writes them to disk. At a recognized prompt, press Right to accept a suggestion. History and snippets insert text for review. Broadcast sends keyboard input and pastes to every pane in the current tab, including hidden panes. Turn it off before entering credentials.
-
-Drop a file or directory into a terminal to insert its quoted path. Ctrl+click a URL or local file path to open it. Glass checks `VISUAL`, then `EDITOR`, then common graphical editors. Middle-click pastes the primary selection where available. Multiline clipboard pastes ask for confirmation.
-
-**Settings → Appearance** supports PNG, JPEG, and WebP backgrounds, placement, blur, and opacity. **Themes** lets you edit and export colors or follow your desktop's appearance. Enable reduced motion in **Motion**. Tab and Shift+Tab move focus between supported form fields.
-
-## Quick terminal
-
-Run `glass --toggle` to launch, hide, or recall Glass. On GNOME, run `glass --install-shortcut` once to register Super+F12. Remove or change the binding in GNOME Keyboard settings. Other desktops can bind `glass --toggle` to any shortcut. This requires a private `XDG_RUNTIME_DIR`. Wayland may choose a new position when Glass remaps its window.
-
-## Linux packages
-
-Run `./package.sh portable` for a tar archive, `./package.sh deb` for a Debian package, or `./package.sh` for both. The Debian build needs `dpkg-dev`. Outputs go to `target/packages/`. Run `bin/glass` inside the extracted directory or install the matching package with `sudo apt install ./target/packages/glass_0.5.0_amd64.deb` on amd64. Both formats use the build host's architecture and require compatible system libraries. Build locally on older distributions.
-
-## Optional shell hooks
-
-For prompt navigation, run `source <(glass --integration bash)` in Bash or `source <(glass --integration zsh)` in Zsh. In Fish, use `glass --integration fish | source`. In Nushell, run `glass --integration nu | save glass.nu` and then `source glass.nu` at the next prompt.
-
-Press Ctrl+Shift+Up to jump to a prompt above the viewport. The hooks also report command exit status for tab indicators. Background command notifications use `notify-send` when available. Glass leaves your shell startup files alone.
+- **Tabs** — Drag a tab sideways to reorder it or down to detach it. Double-click its title to rename it. Right-click for more actions.
+- **Workspaces** — Glass restores tabs, pins, directories, and splits in fresh shells. It never replays commands or reconnects SSH. Change this in **Settings → Behavior**.
+- **Commands** — Press Right to accept a suggestion from saved shell history. Use **Tools** for SSH aliases and snippets. Snippets are stored in plain text, so keep secrets out of them.
+- **Files** — Drop a file or folder to insert its quoted path. Ctrl+click a path to open it in a graphical editor.
+- **Appearance** — Open Settings to import fonts, edit themes, and choose a wallpaper.
+- **Quick terminal** — Bind `glass --toggle` to a desktop shortcut. On GNOME, `glass --install-shortcut` registers Super+F12.
