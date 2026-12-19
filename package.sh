@@ -21,6 +21,7 @@ work=$(mktemp -d "$out/.stage.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 pkg="$work/pkg"
 share="$pkg/usr/share"
+install -Dm644 LICENSE "$share/doc/glass/copyright"
 install -Dm755 "$GLASS_BIN" "$pkg/usr/bin/glass"
 install -Dm644 assets/glass.svg "$share/icons/hicolor/scalable/apps/glass.svg"
 install -Dm644 assets/glass.png "$share/icons/hicolor/256x256/apps/glass.png"

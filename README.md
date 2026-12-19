@@ -6,18 +6,17 @@ Glass is a Linux terminal for Wayland and X11. Organize shells in tabs and split
 
 ### First install
 
-You need access to the private [Glass repository](https://github.com/uvsser/glass), a current stable Rust toolchain with Cargo, Git, and the GitHub CLI. On Kali, Debian, or Ubuntu, install the build tools first.
+You need current stable Rust with Cargo, Git, curl, and tar. No GitHub account is required. On Kali, Debian, or Ubuntu, install the build tools first.
 
 ```sh
 sudo apt update
-sudo apt install build-essential git gh
+sudo apt install build-essential git curl tar
 ```
 
 Install [Rust with rustup](https://rustup.rs/) if needed. Open a new terminal, then run the following as your normal user.
 
 ```sh
-gh auth login
-gh repo clone uvsser/glass
+git clone https://github.com/uvsser/glass.git
 cd glass
 ./install.sh
 glass
@@ -27,14 +26,14 @@ The first build downloads and compiles dependencies. The installer adds Glass to
 
 ### Updates
 
-**Already on 0.5 or earlier?** Run this once inside your existing Glass checkout to get the updater.
+**Already on 0.6.0 or earlier?** Run this once inside your existing Glass checkout to get the sign-in-free updater.
 
 ```sh
 git pull --ff-only
 ./install.sh
 ```
 
-From 0.6 onward, run these commands from any directory.
+From 0.6.1 onward, run these commands from any directory.
 
 ```sh
 glass --version        # Show the installed version
@@ -42,7 +41,7 @@ glass --check-update   # Check GitHub without installing
 glass --update         # Build and install a newer version
 ```
 
-Keep Rust and the GitHub CLI installed and signed in. Glass checks the version in `Cargo.toml` on `main`, downloads that same revision into a temporary directory, and runs the installer. Build files are cached in `~/.cache/glass/build` by default. Your checkout stays untouched. Launch Glass again to use the update.
+Keep the build tools installed. Glass checks the version in `Cargo.toml` on `main`, downloads that same revision into a temporary directory, and runs the installer. Build files are cached in `~/.cache/glass/build` by default. Your checkout stays untouched. Launch Glass again to use the update.
 
 <details>
 <summary>Debian packages and portable builds</summary>
@@ -99,3 +98,7 @@ glass --full    # Normal rendering and appearance settings
 - **Files** — Drop a file or folder to insert its quoted path. Ctrl+click a path to open it in a graphical editor.
 - **Appearance** — Open Settings to import fonts, edit themes, and choose a wallpaper.
 - **Quick terminal** — Bind `glass --toggle` to a desktop shortcut. On GNOME, `glass --install-shortcut` registers Super+F12.
+
+## License
+
+Glass is available under the [MIT License](LICENSE).

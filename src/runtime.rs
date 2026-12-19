@@ -54,15 +54,32 @@ pub fn init() {
     }
 }
 
-fn gh(args: &[&str]) -> Result<String, String> {
-    let out = Command::new("gh")
-        .args(args)
+fn download(url: &str) -> Command {
+    let mut curl = Command::new("curl");
+    curl.args([
+        "-q",
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--proto",
+        "=https",
+        "--connect-timeout",
+        "15",
+        "--max-time",
+        "120",
+        url,
+    ]);
+    curl
+}
+
+fn read_output(cmd: &mut Command) -> Result<String, String> {
+    let out = cmd
         .output()
-        .map_err(|e| format!("Install GitHub CLI and run gh auth login. {e}"))?;
+        .map_err(|e| format!("Could not run {:?}. {e}", cmd.get_program()))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).into_owned());
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    String::from_utf8(out.stdout).map_err(|e| e.to_string())
 }
 fn version(s: &str) -> Result<[u32; 3], String> {
     s.split('.')
@@ -74,25 +91,22 @@ fn version(s: &str) -> Result<[u32; 3], String> {
 }
 fn update(install: bool) -> Result<(), String> {
     let current = env!("CARGO_PKG_VERSION");
-    let sha = gh(&[
-        "api",
-        "--hostname",
-        "github.com",
-        "repos/uvsser/glass/commits/main",
-        "--jq",
-        ".sha",
-    ])?;
+    // Fetch both files from the same revision even if main changes mid-update.
+    let refs = read_output(Command::new("git").env("GIT_TERMINAL_PROMPT", "0").args([
+        "ls-remote",
+        "https://github.com/uvsser/glass.git",
+        "refs/heads/main",
+    ]))?;
+    let sha = refs
+        .split_whitespace()
+        .next()
+        .ok_or("Missing main branch")?;
     if sha.len() != 40 || !sha.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err("Invalid GitHub revision".into());
     }
-    let manifest = gh(&[
-        "api",
-        "--hostname",
-        "github.com",
-        "-H",
-        "Accept: application/vnd.github.raw+json",
-        &format!("repos/uvsser/glass/contents/Cargo.toml?ref={sha}"),
-    ])?;
+    let manifest = read_output(&mut download(&format!(
+        "https://raw.githubusercontent.com/uvsser/glass/{sha}/Cargo.toml"
+    )))?;
     let doc = manifest.parse::<toml::Table>().map_err(|e| e.to_string())?;
     let latest = doc
         .get("package")
@@ -122,16 +136,12 @@ fn update(install: bool) -> Result<(), String> {
     }
     let tmp = tempfile::tempdir().map_err(io)?;
     let file = fs::File::create(tmp.path().join("source.tar.gz")).map_err(io)?;
-    let status = Command::new("gh")
-        .args([
-            "api",
-            "--hostname",
-            "github.com",
-            &format!("repos/uvsser/glass/tarball/{sha}"),
-        ])
-        .stdout(file)
-        .status()
-        .map_err(io)?;
+    let status = download(&format!(
+        "https://codeload.github.com/uvsser/glass/tar.gz/{sha}"
+    ))
+    .stdout(file)
+    .status()
+    .map_err(io)?;
     if !status.success() {
         return Err("Could not download source archive".into());
     }
